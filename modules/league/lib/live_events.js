@@ -172,13 +172,19 @@ function normalizeTeam(team, index) {
 
 function normalizeChampSelectPlayer(player) {
   if (!player || typeof player !== 'object') return null;
+  const team = asInt(player.team, 0);
   return {
     cellId: asInt(player.cellId, -1),
+    team,
+    side:
+      asString(player.side, 8).toUpperCase() ||
+      (team === 1 ? 'BLUE' : team === 2 ? 'RED' : ''),
     championId: Math.max(0, asInt(player.championId, 0)),
     championName: asString(player.championName, 48),
     pickIntentName: asString(player.pickIntentName, 48),
     assignedPosition: asString(player.assignedPosition, 16).toUpperCase(),
     riotId: asString(player.riotId, 80),
+    nameVisibilityType: asString(player.nameVisibilityType, 16).toUpperCase(),
     isLocal: Boolean(player.isLocal),
     isLocked: Boolean(player.isLocked),
   };
@@ -211,6 +217,9 @@ function normalizeChampSelect(champSelect) {
     timeLeft: Math.max(0, asNumber(champSelect.timeLeft, 0)),
     totalTime: Math.max(0, asNumber(champSelect.totalTime, 0)),
     localPlayerCellId: asInt(champSelect.localPlayerCellId, -1),
+    isSpectating:
+      Boolean(champSelect.isSpectating) ||
+      asInt(champSelect.localPlayerCellId, 0) < 0,
     myTeam: mapTeam(champSelect.myTeam),
     theirTeam: mapTeam(champSelect.theirTeam),
     myTeamBans: normalizeChampSelectBans(champSelect.myTeamBans),
@@ -254,6 +263,8 @@ function normalizeMatchEvent(payload) {
     queueType: asString(payload.queueType, 64),
     gameMode: asString(payload.gameMode, 32),
     isCustom: Boolean(payload.isCustom),
+    isSpectator: Boolean(payload.isSpectator),
+    epicObjectivesAvailable: payload.epicObjectivesAvailable !== false,
     lobbyName: asString(payload.lobbyName, 80),
     mapId: asInt(payload.mapId, 0),
     playerCount: Math.max(0, asInt(payload.playerCount, 0)),
@@ -369,6 +380,8 @@ function buildLiveScoreboardData(event, ddVersion, modeLabel) {
     resultClass,
     mode: modeLabel || describeMode(event),
     clock: formatClock(event?.gameTime),
+    isSpectator: Boolean(event?.isSpectator),
+    epicObjectivesAvailable: event?.epicObjectivesAvailable !== false,
     team100,
     team200,
     t100: {
@@ -452,6 +465,40 @@ function champSelectTeamValue(team, isEnemy) {
   );
 }
 
+function champSelectTeamFields(champSelect) {
+  const myTeam = champSelect.myTeam || [];
+  const theirTeam = champSelect.theirTeam || [];
+
+  if (!champSelect.isSpectating) {
+    return [
+      { name: 'Your Team', value: champSelectTeamValue(myTeam, false) },
+      { name: 'Enemy Team', value: champSelectTeamValue(theirTeam, true) },
+    ];
+  }
+
+  const allPlayers = [...myTeam, ...theirTeam];
+  const blueTeam = allPlayers.filter((player) => player.team === 1);
+  const redTeam = allPlayers.filter((player) => player.team === 2);
+  const hasTeamIds = blueTeam.length > 0 || redTeam.length > 0;
+
+  return [
+    {
+      name: 'Blue Team',
+      value: champSelectTeamValue(
+        hasTeamIds ? blueTeam : myTeam,
+        false
+      ),
+    },
+    {
+      name: 'Red Team',
+      value: champSelectTeamValue(
+        hasTeamIds ? redTeam : theirTeam,
+        false
+      ),
+    },
+  ];
+}
+
 function champSelectBansValue(champSelect) {
   const myBans = (champSelect.myTeamBans || []).map(
     (ban) => ban.championName || `#${ban.championId}`
@@ -504,16 +551,9 @@ function buildMatchEventEmbedData(event, modeLabel) {
       inline: true,
     });
     fields.push({ name: 'Local Player', value: truncate(owner, 256), inline: true });
-    fields.push({
-      name: 'Your Team',
-      value: champSelectTeamValue(champSelect.myTeam, false),
-      inline: false,
-    });
-    fields.push({
-      name: 'Enemy Team',
-      value: champSelectTeamValue(champSelect.theirTeam, true),
-      inline: false,
-    });
+    for (const field of champSelectTeamFields(champSelect)) {
+      fields.push({ name: field.name, value: field.value, inline: false });
+    }
     const bansValue = champSelectBansValue(champSelect);
     if (bansValue) {
       fields.push({ name: 'Bans', value: bansValue, inline: false });
