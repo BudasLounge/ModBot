@@ -212,14 +212,19 @@ function normalizeChampSelect(champSelect) {
     Array.isArray(team)
       ? team.slice(0, 5).map(normalizeChampSelectPlayer).filter(Boolean)
       : [];
+  const localCell = asInt(champSelect.localPlayerCellId, -1);
+  const hasSpectatingFlag = Object.prototype.hasOwnProperty.call(
+    champSelect,
+    'isSpectating'
+  );
   return {
     phase: asString(champSelect.phase, 24).toUpperCase(),
     timeLeft: Math.max(0, asNumber(champSelect.timeLeft, 0)),
     totalTime: Math.max(0, asNumber(champSelect.totalTime, 0)),
-    localPlayerCellId: asInt(champSelect.localPlayerCellId, -1),
-    isSpectating:
-      Boolean(champSelect.isSpectating) ||
-      asInt(champSelect.localPlayerCellId, 0) < 0,
+    localPlayerCellId: localCell,
+    isSpectating: hasSpectatingFlag
+      ? Boolean(champSelect.isSpectating)
+      : localCell < 0,
     myTeam: mapTeam(champSelect.myTeam),
     theirTeam: mapTeam(champSelect.theirTeam),
     myTeamBans: normalizeChampSelectBans(champSelect.myTeamBans),
