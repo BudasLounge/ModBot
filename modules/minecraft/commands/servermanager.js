@@ -1,8 +1,8 @@
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 
 module.exports = {
     name: 'servermanager',
-    description: 'Manages Minecraft server instances (start, stop, restart). Assumes services are named [server_short_name].service.',
+    description: 'Manages Minecraft server instances via the mc-admin helper.',
     syntax: 'servermanager [server_short_name] [start|stop|restart]',
     num_args: 2, // server_short_name and action
     args_to_lower: true, // Convert args to lowercase
@@ -74,27 +74,31 @@ module.exports = {
             return message.reply({ content: `The server short name ("${serverDetails.short_name}") contains invalid characters and cannot be used.` });
         }
 
-        // Use the validated serverDetails.short_name for the service name
-        const serviceName = `${serverDetails.short_name}.service`;
-        const commandToExecute = `sudo systemctl ${action} ${serviceName}`;
+        // The root-owned helper owns service naming, discovery, and routing.
+        // Keep ModBot free of systemd/service-name details.
+        const helper = '/usr/local/sbin/mc-admin';
+        const helperArgs = [action, serverDetails.short_name];
+        if (serverDetails.backend_ip) {
+            helperArgs.push(serverDetails.backend_ip);
+        }
 
-        this.logger.info(`Servermanager: User ${message.author.tag} attempting to execute: ${commandToExecute}`);
-        message.channel.send({ content: `Attempting to ${action} server "${serverDetails.display_name}" (service: ${serviceName})...` });
+        this.logger.info(`Servermanager: User ${message.author.tag} attempting: sudo ${helper} ${helperArgs.join(' ')}`);
+        message.channel.send({ content: `Attempting to ${action} server "${serverDetails.display_name}" via mc-admin...` });
 
-        exec(commandToExecute, (error, stdout, stderr) => {
+        execFile('/usr/bin/sudo', [helper, ...helperArgs], { timeout: 300000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
             if (error) {
-                this.logger.error(`Servermanager: Error executing command "${commandToExecute}": ${error.message}`);
+                this.logger.error(`Servermanager: Error executing mc-admin ${helperArgs.join(' ')}: ${error.message}`);
                 if (stderr) this.logger.error(`Servermanager: stderr: ${stderr}`);
                 return message.channel.send({ content: `Failed to ${action} server "${serverDetails.display_name}". Error: ${error.message}. Check bot logs for details.` });
             }
 
             let outputMessage = `Server "${serverDetails.display_name}" ${action} command processed.\n`;
             if (stdout) {
-                this.logger.info(`Servermanager: stdout for "${commandToExecute}": ${stdout}`);
+                this.logger.info(`Servermanager: stdout for mc-admin ${helperArgs.join(' ')}: ${stdout}`);
                 outputMessage += `Output:\n\`\`\`\n${stdout}\n\`\`\`\n`;
             }
             if (stderr) {
-                this.logger.warn(`Servermanager: stderr for "${commandToExecute}" (might be informational): ${stderr}`);
+                this.logger.warn(`Servermanager: stderr for mc-admin ${helperArgs.join(' ')} (might be informational): ${stderr}`);
                 outputMessage += `Info/Warnings:\n\`\`\`\n${stderr}\n\`\`\`\n`;
             }
             if (!stdout && !stderr) {
