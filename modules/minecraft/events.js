@@ -150,7 +150,7 @@ async function onButtonClick(button){
                     numeric_ip: "PROXIED",
                     mc_version: mc_version,
                     pack_version: pack_version,
-                    rcon_port: (parseInt(port)+1).toString()
+                    rcon_port: (parseInt(port)+100).toString()
                 });
             
                 logger.info("Response from API POST:", respServerPost);
