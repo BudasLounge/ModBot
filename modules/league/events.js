@@ -2824,7 +2824,14 @@ async function renderLiveScoreboardImage(event) {
   liveRenderInFlight += 1;
   let timeoutHandle = null;
   try {
-    const template = fs.readFileSync(path.join(__dirname, 'match-template-live.html'), 'utf8');
+    const isArena =
+      Boolean(event?.isArena) ||
+      String(event?.gameMode || '').toUpperCase() === 'CHERRY' ||
+      Number(event?.queueId) === 1700;
+    const templateName = isArena
+      ? 'match-template-live-arena.html'
+      : 'match-template-live.html';
+    const template = fs.readFileSync(path.join(__dirname, templateName), 'utf8');
     const ddVersion = await getLatestDDVersion();
     const data = buildLiveScoreboardData(event, ddVersion, describeLobbyMode(event));
     const timeoutPromise = new Promise((_, reject) => {

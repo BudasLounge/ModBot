@@ -56,6 +56,7 @@ const QUEUE_LABELS = {
 };
 
 const MAX_PLAYERS_PER_TEAM = 20;
+const MAX_TEAMS = 6;
 const MAX_ITEMS = 7;
 const FIELD_LIMIT = 1024;
 const DESCRIPTION_LIMIT = 4096;
@@ -136,7 +137,7 @@ function normalizePlayer(player) {
 
 function normalizeTeam(team, index) {
   if (!team || typeof team !== 'object') return null;
-  const fallbackId = index === 0 ? '100' : '200';
+  const fallbackId = index === 0 ? '100' : index === 1 ? '200' : String(index + 1);
   const teamId = asString(team.teamId, 16) || fallbackId;
   const players = Array.isArray(team.players)
     ? team.players
@@ -248,9 +249,15 @@ function normalizeMatchEvent(payload) {
 
   const sequence = asInt(payload.sequence, 0);
   const rawGameId = asString(payload.gameId, 64);
+  const gameMode = asString(payload.gameMode, 32);
+  const queueId = asInt(payload.queueId, 0);
+  const isArena =
+    Boolean(payload.isArena) ||
+    gameMode.toUpperCase() === 'CHERRY' ||
+    queueId === 1700;
   const teams = Array.isArray(payload.teams)
     ? payload.teams
-        .slice(0, 4)
+        .slice(0, MAX_TEAMS)
         .map(normalizeTeam)
         .filter(Boolean)
     : [];
@@ -264,9 +271,10 @@ function normalizeMatchEvent(payload) {
     sequence: sequence > 0 ? sequence : null,
     sentAt: asString(payload.sentAt, 40),
     ownerName: asString(payload.ownerName, 80),
-    queueId: asInt(payload.queueId, 0),
+    queueId,
     queueType: asString(payload.queueType, 64),
-    gameMode: asString(payload.gameMode, 32),
+    gameMode,
+    isArena,
     isCustom: Boolean(payload.isCustom),
     isSpectator: Boolean(payload.isSpectator),
     epicObjectivesAvailable: payload.epicObjectivesAvailable !== false,
@@ -359,11 +367,60 @@ function teamView(team, ddVersion, localPlayer) {
   };
 }
 
+function buildArenaLiveScoreboardData(event, ddVersion, modeLabel) {
+  const rawTeams = Array.isArray(event?.teams) ? event.teams.slice(0, MAX_TEAMS) : [];
+  const arenaTeams = [];
+  for (let index = 0; index < MAX_TEAMS; index += 1) {
+    const placeholder = { teamId: String(index + 1), players: [] };
+    const raw = rawTeams[index] || placeholder;
+    const normalized = normalizeTeam(raw, index) || normalizeTeam(placeholder, index);
+    const view = teamView(normalized, ddVersion, event?.localPlayer);
+    arenaTeams.push({
+      ...view,
+      teamNumber: index + 1,
+      label: `Team ${index + 1}`,
+      isLocalTeam: view.players.some((player) => player.isLocal),
+      hasPlayers: view.players.length > 0,
+    });
+  }
+
+  const isEnded = event?.event === 'ended';
+  const result = String(event?.result || '').toLowerCase();
+  let resultText = 'MATCH IN PROGRESS';
+  let resultClass = 'neutral';
+  if (isEnded) {
+    resultText = result === 'victory' ? 'VICTORY' : result === 'defeat' ? 'DEFEAT' : 'MATCH ENDED';
+    resultClass = result === 'victory' ? 'victory' : result === 'defeat' ? 'defeat' : 'neutral';
+  }
+
+  return {
+    isArena: true,
+    eventLabel: isEnded ? resultText : 'LIVE',
+    resultText,
+    resultClass,
+    mode: modeLabel || describeMode(event),
+    clock: formatClock(event?.gameTime),
+    isSpectator: Boolean(event?.isSpectator),
+    epicObjectivesAvailable: false,
+    arenaTeams,
+    teamCount: arenaTeams.length,
+    hasTeams: arenaTeams.some((team) => team.hasPlayers),
+  };
+}
+
 /**
  * Build the handlebars content for match-template-live.html.
  * `ddVersion` should be a Data Dragon version such as "15.1.1".
  */
 function buildLiveScoreboardData(event, ddVersion, modeLabel) {
+  const isArena =
+    Boolean(event?.isArena) ||
+    String(event?.gameMode || '').toUpperCase() === 'CHERRY' ||
+    asInt(event?.queueId, 0) === 1700;
+  if (isArena) {
+    return buildArenaLiveScoreboardData(event, ddVersion, modeLabel);
+  }
+
   const teams = Array.isArray(event?.teams) ? event.teams : [];
   const team100Raw = teams.find((team) => team.teamId === '100') || normalizeTeam({ teamId: '100' }, 0);
   const team200Raw = teams.find((team) => team.teamId === '200') || normalizeTeam({ teamId: '200' }, 1);
@@ -435,6 +492,20 @@ function teamFieldValue(team) {
   const header = `**${team.kills} / ${team.deaths} / ${team.assists}** · ${team.towers} towers · ${team.dragons} dragons · ${team.barons} barons · ${team.grubs} grubs · ${team.heralds} heralds`;
   const players = team.players.map(playerLine).join('\n');
   return truncate(players ? `${header}\n${players}` : header, FIELD_LIMIT);
+}
+
+function arenaPlayerLine(player) {
+  const champion = player.championName && player.championName !== 'Unknown'
+    ? `**${player.championName}** `
+    : '';
+  const name = truncate(player.riotId, 34);
+  return `${champion}${name} — ${player.kills}/${player.deaths}/${player.assists}`;
+}
+
+function arenaTeamFieldValue(team) {
+  const header = `**${team.kills} / ${team.deaths} / ${team.assists}**`;
+  const players = team.players.map(arenaPlayerLine).join('\n');
+  return truncate(players ? `${header}\n${players}` : `${header}\nWaiting for team data…`, FIELD_LIMIT);
 }
 
 function formatChampPhase(phase) {
@@ -595,17 +666,31 @@ function buildMatchEventEmbedData(event, modeLabel) {
   const teams = Array.isArray(event?.teams) ? event.teams : [];
   const team100 = teams.find((team) => team.teamId === '100');
   const team200 = teams.find((team) => team.teamId === '200');
-  if (team100 && team100.players.length) {
-    fields.push({ name: '🔵 Blue Team', value: teamFieldValue(team100), inline: false });
-  }
-  if (team200 && team200.players.length) {
-    fields.push({ name: '🔴 Red Team', value: teamFieldValue(team200), inline: false });
+  if (event?.isArena || teams.length > 2) {
+    for (let index = 0; index < MAX_TEAMS; index += 1) {
+      const team = teams[index];
+      if (!team) continue;
+      fields.push({
+        name: `⚔️ Team ${index + 1}`,
+        value: arenaTeamFieldValue(team),
+        inline: false,
+      });
+    }
+  } else {
+    if (team100 && team100.players.length) {
+      fields.push({ name: '🔵 Blue Team', value: teamFieldValue(team100), inline: false });
+    }
+    if (team200 && team200.players.length) {
+      fields.push({ name: '🔴 Red Team', value: teamFieldValue(team200), inline: false });
+    }
   }
 
   const summaryParts = [];
   if (event?.event === 'scoreboard' || isEnded) {
     summaryParts.push(`⏱ ${formatClock(event?.gameTime)}`);
-    if (team100 && team200) {
+    if (event?.isArena) {
+      summaryParts.push(`${teams.length} teams`);
+    } else if (team100 && team200) {
       summaryParts.push(`${team100.kills} — ${team200.kills} kills`);
     }
   }

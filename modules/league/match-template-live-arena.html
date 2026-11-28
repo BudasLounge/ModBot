@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap');
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      width: 1100px;
+      min-height: 560px;
+      background-color: #010a13;
+      font-family: 'Roboto', sans-serif;
+      color: #a09b8c;
+      padding: 22px 26px;
+    }
+
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      padding-bottom: 10px;
+      border-bottom: 2px solid #1e2328;
+    }
+    .event {
+      font-size: 34px;
+      font-weight: 700;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+    }
+    .live { color: #c8aa6e; text-shadow: 0 0 10px rgba(200, 170, 110, 0.3); }
+    .victory { color: #0acbe6; text-shadow: 0 0 10px rgba(10, 203, 230, 0.3); }
+    .defeat { color: #e84057; text-shadow: 0 0 10px rgba(232, 64, 87, 0.3); }
+    .neutral { color: #c8aa6e; text-shadow: 0 0 10px rgba(200, 170, 110, 0.25); }
+    .meta { font-size: 15px; color: #939a9e; text-align: right; }
+    .clock { color: #fff; font-weight: 700; font-size: 20px; }
+
+    .summary {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 12px 0;
+      padding: 8px 12px;
+      background: #0f1216;
+      border: 1px solid #1e2328;
+      border-radius: 5px;
+      font-size: 12px;
+      color: #939a9e;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .summary strong { color: #c8aa6e; }
+
+    .arena-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .arena-team {
+      background: #0b0e12;
+      border: 1px solid #1e2328;
+      border-radius: 5px;
+      overflow: hidden;
+    }
+    .arena-team.is-local-team {
+      border-color: #c8aa6e;
+      box-shadow: 0 0 0 1px #c8aa6e inset;
+    }
+
+    .team-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 6px 9px;
+      border-left: 4px solid #5c5b57;
+      background: #10151a;
+    }
+    .arena-team.team-1 .team-head { border-left-color: #0acbe6; }
+    .arena-team.team-2 .team-head { border-left-color: #e84057; }
+    .arena-team.team-3 .team-head { border-left-color: #3ecf8e; }
+    .arena-team.team-4 .team-head { border-left-color: #b36bff; }
+    .arena-team.team-5 .team-head { border-left-color: #f0a43c; }
+    .arena-team.team-6 .team-head { border-left-color: #4fb3ff; }
+
+    .team-label {
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+    }
+    .local-star { color: #c8aa6e; margin-right: 4px; }
+    .team-kda { color: #939a9e; font-size: 10px; }
+
+    .arena-player {
+      display: grid;
+      grid-template-columns: 38px minmax(0, 1fr) 74px 84px;
+      gap: 4px;
+      align-items: center;
+      min-height: 42px;
+      padding: 4px 8px;
+      border-top: 1px solid #171b20;
+    }
+    .arena-player.is-local { background: #262118; }
+
+    .champ-wrap { position: relative; display: flex; align-items: center; justify-content: center; }
+    .champ-img { width: 32px; height: 32px; border-radius: 50%; border: 2px solid #333; background: #1e2328; }
+    .level-badge {
+      position: absolute; bottom: -1px; right: -1px; background: #000; color: #fff;
+      font-size: 9px; min-width: 14px; height: 14px; line-height: 14px;
+      text-align: center; border-radius: 50%; border: 1px solid #c8aa6e;
+    }
+
+    .player-text { min-width: 0; }
+    .summoner-name {
+      color: #fff; font-size: 12px; font-weight: 700;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .champion-name { color: #939a9e; font-size: 10px; }
+
+    .player-kda { color: #fff; font-size: 10px; text-align: center; white-space: nowrap; overflow: hidden; }
+    .player-kda small { display: block; color: #666; font-size: 9px; }
+    .player-items { display: flex; gap: 2px; justify-content: flex-end; overflow: hidden; }
+    .item-icon { width: 19px; height: 19px; border-radius: 2px; background: #141619; border: 1px solid #333; }
+
+    .empty-note { color: #5c5b57; font-size: 11px; padding: 12px 8px; text-align: center; }
+
+    .footer {
+      margin-top: 12px; padding-top: 8px; border-top: 1px solid #1e2328;
+      display: flex; justify-content: space-between;
+      color: #5c5b57; font-size: 11px; font-style: italic;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="event {{resultClass}}">{{eventLabel}}</div>
+    <div class="meta">
+      <div class="clock">{{clock}}</div>
+      <div>{{mode}}</div>
+    </div>
+  </div>
+
+  <div class="summary">
+    <span><strong>Arena 3x6</strong> &nbsp; · &nbsp; {{teamCount}} teams &nbsp; · &nbsp; 3 players each</span>
+    <span>{{#if isSpectator}}Spectating{{else}}Live team scoreboard{{/if}}</span>
+  </div>
+
+  <div class="arena-grid">
+    {{#each arenaTeams}}
+      <div class="arena-team team-{{teamNumber}} {{#if isLocalTeam}}is-local-team{{/if}}">
+        <div class="team-head">
+          <span class="team-label">
+            {{#if isLocalTeam}}<span class="local-star">★</span>{{/if}}{{label}}
+          </span>
+          <span class="team-kda">{{kills}} / {{deaths}} / {{assists}}</span>
+        </div>
+        {{#if hasPlayers}}
+          {{#each players}}
+            <div class="arena-player {{#if isLocal}}is-local{{/if}}">
+              <div class="champ-wrap">
+                <img src="{{championIcon}}" class="champ-img">
+                <div class="level-badge">{{level}}</div>
+              </div>
+              <div class="player-text">
+                <div class="summoner-name">{{riotId}}</div>
+                <div class="champion-name">{{championName}}</div>
+              </div>
+              <div class="player-kda">{{kda}}<small>{{kdaRatio}}</small></div>
+              <div class="player-items">
+                {{#each itemIcons}}
+                  <img src="{{url}}" class="item-icon">
+                {{/each}}
+              </div>
+            </div>
+          {{/each}}
+        {{else}}
+          <div class="empty-note">Teams are still forming…</div>
+        {{/if}}
+      </div>
+    {{/each}}
+  </div>
+
+  <div class="footer">
+    <span>Live data from the League client</span>
+    <span>Updates every minute</span>
+  </div>
+</body>
+</html>
