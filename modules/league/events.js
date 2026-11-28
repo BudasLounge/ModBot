@@ -91,6 +91,7 @@ const LOBBY_CLOSED_DELETE_DELAY_MS = 10 * 60 * 1000; // 10 minutes
 // every other matchmade queue caps the premade party at 5.
 const LOBBY_SLOTS_CUSTOM = 10;
 const LOBBY_SLOTS_ARENA = 16;
+const LOBBY_SLOTS_DUO = 2;
 const LOBBY_SLOTS_DEFAULT = 5;
 
 // --- Match event stream (in queue / in game / live scoreboard) ---
@@ -118,6 +119,8 @@ const RIOT_SUMMONER_BY_PUUID_NA =
   'https://na1.api.riotgames.com/lol/summoner/v4/summoners/by-puuid/';
 const RIOT_LEAGUE_BY_SUMMONER_NA =
   'https://na1.api.riotgames.com/lol/league/v4/entries/by-summoner/';
+const RIOT_LEAGUE_BY_PUUID_NA =
+  'https://na1.api.riotgames.com/lol/league/v4/entries/by-puuid/';
 
 const riotHttp = axios.create({ timeout: 15000 });
 
@@ -718,6 +721,188 @@ function isSRGame(payload) {
   return mode === 'CLASSIC' || qt.includes('RANKED') || qt === 'CLASH' || qt.includes('NORMAL') || qt === 'DRAFT';
 }
 
+function rankedNameKey(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function payloadPuuidMap(payload) {
+  const map = new Map();
+  const add = (player) => {
+    if (!player || !player.puuid) return;
+    const names = [
+      player.riotId,
+      player.summonerName,
+      player.riotIdGameName && player.riotIdTagLine
+        ? `${player.riotIdGameName}#${player.riotIdTagLine}`
+        : null,
+    ];
+    for (const raw of names) {
+      const key = rankedNameKey(raw);
+      if (!key) continue;
+      map.set(key, player.puuid);
+      if (key.includes('#')) map.set(key.split('#')[0], player.puuid);
+    }
+  };
+
+  const teams = Array.isArray(payload?.teams) ? payload.teams : [];
+  for (const team of teams) {
+    for (const player of team?.players || []) add(player);
+  }
+  for (const player of payload?.arenaPlayers || []) add(player);
+  return map;
+}
+
+async function resolvePuuidForRankedName(payload, playerName) {
+  if (!RIOT_API_KEY || !playerName) return null;
+  const map = payloadPuuidMap(payload);
+  const key = rankedNameKey(playerName);
+  if (!key) return null;
+  const direct = map.get(key) || map.get(key.split('#')[0]);
+  if (direct) return direct;
+
+  const parts = String(playerName).split('#');
+  if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) return null;
+  try {
+    const res = await riotGet(
+      `${RIOT_ACCOUNT_BY_RIOT_ID}${encodeURIComponent(parts[0].trim())}/${encodeURIComponent(parts[1].trim())}`
+    );
+    return res?.data?.puuid || null;
+  } catch (err) {
+    logger.warn('[LoL Match Ingest] Riot account lookup failed for ranked enrichment', {
+      playerName,
+      err: err?.response?.status || err?.message,
+    });
+    return null;
+  }
+}
+
+async function fetchRiotRankForPuuid(puuid, queueLabel = '') {
+  if (!RIOT_API_KEY || !puuid) return null;
+  try {
+    const res = await riotGet(
+      `${RIOT_LEAGUE_BY_PUUID_NA}${encodeURIComponent(puuid)}`
+    );
+    const entries = Array.isArray(res?.data) ? res.data : [];
+    const wantsFlex = String(queueLabel).toLowerCase().includes('flex');
+    const preferred = wantsFlex ? 'RANKED_FLEX_SR' : 'RANKED_SOLO_5x5';
+    const entry =
+      entries.find((item) => item?.queueType === preferred) ||
+      entries.find((item) => item?.queueType === 'RANKED_SOLO_5x5') ||
+      null;
+    if (!entry) return null;
+    return {
+      queueType: entry.queueType,
+      tier: entry.tier || null,
+      division: entry.rank || null,
+      leaguePoints: Number.isFinite(Number(entry.leaguePoints))
+        ? Number(entry.leaguePoints)
+        : null,
+      wins: entry.wins ?? null,
+      losses: entry.losses ?? null,
+    };
+  } catch (err) {
+    logger.warn('[LoL Match Ingest] Riot rank lookup failed', {
+      puuid,
+      err: err?.response?.status || err?.message,
+    });
+    return null;
+  }
+}
+
+function rankedCurrentLabel(rank) {
+  if (!rank) return 'Rank unavailable';
+  const parts = [rank.tier, rank.division].filter(Boolean);
+  if (!parts.length) return rank.leaguePoints !== null ? `${rank.leaguePoints} LP` : 'Rank unavailable';
+  return `${parts.join(' ')}${rank.leaguePoints !== null ? ` (${rank.leaguePoints} LP)` : ' (LP unknown)'}`;
+}
+
+function rankedDeltaBetween(pre, post) {
+  if (!pre || !post) return null;
+  const oldLp = Number(pre.leaguePoints);
+  const newLp = Number(post.leaguePoints);
+  if (!Number.isFinite(oldLp) || !Number.isFinite(newLp)) return null;
+  const oldTier = String(pre.tier || '').toUpperCase();
+  const newTier = String(post.tier || '').toUpperCase();
+  const oldDiv = String(pre.division || pre.rank || '').toUpperCase();
+  const newDiv = String(post.division || post.rank || '').toUpperCase();
+  if (oldTier !== newTier || oldDiv !== newDiv) return null;
+  return newLp - oldLp;
+}
+
+function rankedMovement(pre, post) {
+  if (!pre || !post) return null;
+  const tiers = {
+    IRON: 1, BRONZE: 2, SILVER: 3, GOLD: 4, PLATINUM: 5,
+    EMERALD: 6, DIAMOND: 7, MASTER: 8, GRANDMASTER: 9, CHALLENGER: 10,
+  };
+  const divisions = { IV: 1, III: 2, II: 3, I: 4 };
+  const pos = (rank) => [
+    tiers[String(rank?.tier || '').toUpperCase()] || 0,
+    divisions[String(rank?.division || rank?.rank || '').toUpperCase()] || 0,
+  ];
+  const oldPos = pos(pre);
+  const newPos = pos(post);
+  if (!oldPos[0] || !newPos[0] || oldPos[0] === newPos[0] && oldPos[1] === newPos[1]) {
+    return null;
+  }
+  return newPos[0] > oldPos[0] || (newPos[0] === oldPos[0] && newPos[1] > oldPos[1])
+    ? 'promoted'
+    : 'demoted';
+}
+
+async function enrichRankedLpEntriesWithRiot(payload, rankedLpEntries = []) {
+  if (!RIOT_API_KEY) return rankedLpEntries;
+  const entries = Array.isArray(rankedLpEntries)
+    ? rankedLpEntries.map((entry) => ({ ...entry }))
+    : [];
+  const rankInfo = extractRankedLpInfo(payload);
+  if (entries.length === 0 && rankInfo.hasRankedLp) {
+    entries.push({
+      playerName: getUploaderInfo(payload)?.name || 'Player',
+      rankedQueueLabel: rankInfo.rankedQueueLabel,
+      rankedTier: rankInfo.rankedTier,
+      rankedDivision: rankInfo.rankedDivision,
+      rankedLeaguePoints: rankInfo.rankedLeaguePoints,
+      rankedCurrent: rankInfo.rankedCurrent,
+      rankedDelta: rankInfo.rankedDelta,
+      rankedDeltaClass: rankInfo.rankedDeltaClass,
+    });
+  }
+
+  for (const entry of entries) {
+    const puuid = await resolvePuuidForRankedName(payload, entry.playerName);
+    if (!puuid) continue;
+    const current = await fetchRiotRankForPuuid(puuid, entry.rankedQueueLabel);
+    if (!current) continue;
+
+    const previous = payload?.rankedPreGame || payload?.rankedSummary?.rankedPreGame || null;
+    const delta = rankedDeltaBetween(previous, current);
+    const movement = rankedMovement(previous, current);
+    entry.rankedTier = current.tier;
+    entry.rankedDivision = current.division;
+    entry.rankedLeaguePoints = current.leaguePoints;
+    entry.rankedCurrent = rankedCurrentLabel(current);
+    if (delta !== null) {
+      entry.rankedDelta = `${delta >= 0 ? '+' : ''}${delta} LP`;
+      entry.rankedDeltaClass = delta >= 0 ? 'ranked-delta-up' : 'ranked-delta-down';
+    } else if (movement === 'promoted') {
+      entry.rankedDelta = 'Promoted';
+      entry.rankedDeltaClass = 'ranked-delta-up';
+    } else if (movement === 'demoted') {
+      entry.rankedDelta = 'Demoted';
+      entry.rankedDeltaClass = 'ranked-delta-down';
+    }
+    logger.info('[LoL Match Ingest] Enriched ranked entry from Riot API', {
+      playerName: entry.playerName,
+      tier: current.tier,
+      division: current.division,
+      lp: current.leaguePoints,
+      delta,
+    });
+  }
+  return entries;
+}
+
 function extractRankedLpInfo(payload) {
   const hasRankedPayload = Boolean(payload?.isRanked || payload?.rankedSummary || payload?.rankedLpChange || payload?.rankedCurrent);
   if (!hasRankedPayload) {
@@ -789,10 +974,22 @@ function extractRankedLpInfo(payload) {
     ? `${rankParts.join(' ')}${lp !== null ? ` (${lp} LP)` : ' (LP unknown)'}`
     : (lp !== null ? `${lp} LP` : 'Rank unavailable');
 
-  const rankedDelta = delta !== null ? `${delta >= 0 ? '+' : ''}${delta} LP` : 'LP change unavailable';
-  const rankedDeltaClass = delta === null
-    ? 'ranked-delta-neutral'
-    : (delta >= 0 ? 'ranked-delta-up' : 'ranked-delta-down');
+  const promoted = Boolean(change?.promoted || change?.promotion);
+  const demoted = Boolean(change?.demoted || change?.demotion);
+  const rankedDelta = delta !== null
+    ? `${delta >= 0 ? '+' : ''}${delta} LP`
+    : promoted
+      ? 'Promoted'
+      : demoted
+        ? 'Demoted'
+        : 'LP change unavailable';
+  const rankedDeltaClass = delta !== null
+    ? (delta >= 0 ? 'ranked-delta-up' : 'ranked-delta-down')
+    : promoted
+      ? 'ranked-delta-up'
+      : demoted
+        ? 'ranked-delta-down'
+        : 'ranked-delta-neutral';
 
   return {
     hasRankedLp: true,
@@ -2059,8 +2256,9 @@ async function handleMatchPayload(payload, client, uploaderInfos = [], placehold
 
   const forfeit = getForfeitDetails(payload);
   const rankedInfo = extractRankedLpInfo(payload);
-  const effectiveRankedEntries = Array.isArray(rankedLpEntries) && rankedLpEntries.length > 0
-    ? rankedLpEntries
+  const enrichedRankedLpEntries = await enrichRankedLpEntriesWithRiot(payload, rankedLpEntries);
+  const effectiveRankedEntries = Array.isArray(enrichedRankedLpEntries) && enrichedRankedLpEntries.length > 0
+    ? enrichedRankedLpEntries
     : (rankedInfo.hasRankedLp
       ? [{
           playerName: uploaderInfos?.[0]?.name || 'Player',
@@ -2307,11 +2505,19 @@ const LOBBY_QUEUE_LABELS = {
 /**
  * Resolve the maximum number of players a lobby can hold. Custom games are
  * treated as full SR customs (2×5 = 10); non-custom Arena uses its 16-player
- * format; every other matchmade queue caps the premade party at 5.
+ * format; Ranked Solo/Duo is a two-player party; every other matchmade queue
+ * caps the premade party at 5.
  */
 function getLobbyMaxSlots(payload) {
   if (payload?.isCustom) return LOBBY_SLOTS_CUSTOM;
   if (isArenaMatch(payload)) return LOBBY_SLOTS_ARENA;
+
+  const queueId = Number(payload?.queueId);
+  const queueType = String(payload?.queueType || payload?.gameMode || '').toUpperCase();
+  if (queueId === 420 || queueType.includes('RANKED_SOLO')) {
+    return LOBBY_SLOTS_DUO;
+  }
+
   return LOBBY_SLOTS_DEFAULT;
 }
 
@@ -4608,3 +4814,6 @@ register_handlers.stripWikiMarkup = stripWikiMarkup;
 register_handlers.generateInfographicImage = generateInfographicImage;
 
 module.exports = register_handlers;
+module.exports.getLobbyMaxSlots = getLobbyMaxSlots;
+module.exports.extractRankedLpInfo = extractRankedLpInfo;
+module.exports.enrichRankedLpEntriesWithRiot = enrichRankedLpEntriesWithRiot;
