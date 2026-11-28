@@ -7,12 +7,13 @@
  *      ID→name mapping plus wiki-derived flavor (description, notes, tier).
  *      Local icons (assets/arena/<id>.png) are loaded as base64 data URIs so
  *      the puppeteer renderer doesn't need network/file access.
- *   2. Fall back to a live CommunityDragon fetch when the merged file is
- *      missing — this keeps a fresh dev environment functional without
- *      requiring the operator to run the fetch script first.
+ *   2. Fall back to a live CommunityDragon cherry-augments catalog when the
+ *      merged/index files are missing — this keeps a fresh environment
+ *      functional without requiring the operator to run the fetch script.
  *
  * Data sources:
- *   https://raw.communitydragon.org/latest/cdragon/arena/en_us.json
+ *   https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json
+ *   https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/augment-lists.json
  *   https://wiki.leagueoflegends.com/en-us/Module:ArenaAugmentData/data?action=raw
  */
 
@@ -20,14 +21,22 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
+const ARENA_INDEX_FILE = path.join(__dirname, '..', 'arena_augment_index.json');
 const MERGED_FILE = path.join(__dirname, '..', 'arena_wiki_data.json');
 const ICON_DIR = path.join(__dirname, '..', 'assets', 'arena');
 const CACHE_FILE = path.join(__dirname, '..', 'arena_augment_cache.json');
-const SOURCE_URL = 'https://raw.communitydragon.org/latest/cdragon/arena/en_us.json';
+const SOURCE_URL =
+  'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json';
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const CDRAGON_GAME_BASE = 'https://raw.communitydragon.org/latest/game';
 
 const RARITY_LABELS = { 0: 'Silver', 1: 'Gold', 2: 'Prismatic', 4: 'Apex' };
+const RARITY_BY_KEY = {
+  kSilver: 'Silver',
+  kGold: 'Gold',
+  kPrismatic: 'Prismatic',
+  kApex: 'Apex',
+};
 
 let memoryCache = null;       // { fetchedAt, byId, source }
 let inFlightFetch = null;     // de-dupe concurrent fetches
@@ -67,14 +76,26 @@ function indexCdragonList(list) {
   const byId = {};
   for (const a of list || []) {
     if (!a || a.id === undefined || a.id === null) continue;
-    const iconLarge = a.iconLarge || a.augmentSmallIconPath || a.iconSmall || null;
+    const iconLarge =
+      a.augmentLargeIconPath ||
+      a.iconLarge ||
+      a.augmentSmallIconPath ||
+      a.iconSmall ||
+      null;
+    const rarityLabel =
+      a.rarityLabel ||
+      RARITY_BY_KEY[a.rarity] ||
+      RARITY_LABELS[a.rarity] ||
+      (typeof a.rarity === 'string'
+        ? a.rarity.replace(/^k/, '').replace(/^./, (c) => c.toUpperCase())
+        : 'Unknown');
     byId[String(a.id)] = {
       id: a.id,
-      apiName: a.apiName || null,
-      name: a.name || a.apiName || `Augment ${a.id}`,
+      apiName: a.apiName || a.augmentNameId || null,
+      name: a.name || a.nameTRA || a.apiName || `Augment ${a.id}`,
       rarity: a.rarity ?? null,
-      rarityLabel: RARITY_LABELS[a.rarity] || 'Unknown',
-      desc: a.desc || a.tooltip || '',
+      rarityLabel,
+      desc: a.desc || a.summaryDescription || a.tooltip || '',
       iconUrl: normalizeCdragonIconPath(iconLarge),
       icon: null,
       wikiDescription: '',
@@ -83,6 +104,28 @@ function indexCdragonList(list) {
     };
   }
   return byId;
+}
+
+function loadArenaIndexFromDisk(logger) {
+  try {
+    if (!fs.existsSync(ARENA_INDEX_FILE)) return null;
+    const parsed = JSON.parse(fs.readFileSync(ARENA_INDEX_FILE, 'utf8'));
+    if (!parsed || !parsed.byId || typeof parsed.byId !== 'object') return null;
+    logger?.info?.('[ArenaAugments] Loaded Arena augment index', {
+      count: Object.keys(parsed.byId).length,
+      fetchedAt: parsed.fetchedAt,
+    });
+    return {
+      fetchedAt: Date.parse(parsed.fetchedAt) || 0,
+      byId: parsed.byId,
+      source: 'arena-index',
+    };
+  } catch (err) {
+    logger?.warn?.('[ArenaAugments] Failed to read Arena augment index', {
+      err: err?.message,
+    });
+    return null;
+  }
 }
 
 function loadMergedFromDisk(logger) {
@@ -140,14 +183,23 @@ async function fetchFromCdragon(logger) {
 async function getArenaAugmentIndex(logger) {
   if (memoryCache?.byId) return memoryCache.byId;
 
-  // 1. Prefer merged on-disk file (operator-controlled, includes wiki flavor + local icons).
+  // 1. Prefer the committed, patch-cross-referenced Arena index. This is the
+  //    same idea as the Mayhem index: cherry-augments.json keys are the IDs
+  //    that appear in match payloads, including IDs absent from cdragon/arena.
+  const arenaIndex = loadArenaIndexFromDisk(logger);
+  if (arenaIndex) {
+    memoryCache = arenaIndex;
+    return arenaIndex.byId;
+  }
+
+  // 2. Prefer merged on-disk file (operator-controlled, includes wiki flavor + local icons).
   const merged = loadMergedFromDisk(logger);
   if (merged) {
     memoryCache = merged;
     return merged.byId;
   }
 
-  // 2. Fall back to legacy CDragon cache if recent enough.
+  // 3. Fall back to legacy CDragon cache if recent enough.
   const legacy = loadLegacyCacheFromDisk(logger);
   const now = Date.now();
   if (legacy && now - (legacy.fetchedAt || 0) < CACHE_TTL_MS) {
@@ -155,7 +207,7 @@ async function getArenaAugmentIndex(logger) {
     return legacy.byId;
   }
 
-  // 3. Live CDragon fetch (de-duped).
+  // 4. Live CDragon fetch (de-duped).
   if (!inFlightFetch) {
     inFlightFetch = (async () => {
       try {

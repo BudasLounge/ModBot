@@ -3,6 +3,8 @@
  *
  * Source of truth: CommunityDragon (numeric IDs, names, rarities, icons).
  *   https://raw.communitydragon.org/latest/cdragon/arena/en_us.json
+ *   https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json
+ *   https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/augment-lists.json
  *
  * Flavor: League of Legends Wiki (rich descriptions, notes).
  *   https://wiki.leagueoflegends.com/en-us/Module:ArenaAugmentData/data?action=raw
@@ -11,6 +13,9 @@
  *   - modules/league/arena_wiki_data.json — merged augment table keyed by
  *     augment id (string). Each entry has the canonical CDragon fields plus
  *     wiki-derived `wikiDescription`, `wikiNotes`, `wikiTier` when available.
+ *   - modules/league/arena_augment_index.json — cherry-augments catalog keyed
+ *     by platform ID. This is the authoritative lookup for post-game
+ *     `augmentPlatformIds`, including IDs absent from arena/en_us.json.
  *   - modules/league/assets/arena/<id>.png — downloaded icon, mirroring the
  *     mayhem layout so the scoreboard can read icons from disk as base64.
  *
@@ -23,10 +28,13 @@ const fsp = require('fs/promises');
 const path = require('path');
 
 const CDRAGON_URL = 'https://raw.communitydragon.org/latest/cdragon/arena/en_us.json';
+const CHERRY_CATALOG_URL =
+  'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json';
 const CDRAGON_GAME_BASE = 'https://raw.communitydragon.org/latest/game';
 const WIKI_URL = 'https://wiki.leagueoflegends.com/en-us/Module:ArenaAugmentData/data?action=raw';
 
 const OUTPUT_FILE = path.join(__dirname, 'arena_wiki_data.json');
+const ARENA_INDEX_FILE = path.join(__dirname, 'arena_augment_index.json');
 const ICON_DIR = path.join(__dirname, 'assets', 'arena');
 
 const RARITY_LABELS = { 0: 'Silver', 1: 'Gold', 2: 'Prismatic', 4: 'Apex' };
@@ -66,6 +74,50 @@ async function fetchCdragon() {
   if (!list.length) throw new Error('CDragon arena payload had no augments');
   console.log(`[CDragon] Loaded ${list.length} augments`);
   return list;
+}
+
+async function fetchCherryCatalog() {
+  console.log(`[CDragon] Fetching ${CHERRY_CATALOG_URL}`);
+  const res = await httpClient.get(CHERRY_CATALOG_URL);
+  const list = Array.isArray(res.data) ? res.data : [];
+  if (!list.length) throw new Error('CDragon cherry-augments payload had no augments');
+  console.log(`[CDragon] Loaded ${list.length} cherry-augment platform IDs`);
+  return list;
+}
+
+function buildArenaIndex(cherryList) {
+  const byId = {};
+  for (const a of cherryList || []) {
+    if (!a || a.id === undefined || a.id === null) continue;
+    const icon = a.augmentLargeIconPath || a.augmentSmallIconPath || null;
+    const rarity = String(a.rarity || '').replace(/^k/, '');
+    byId[String(a.id)] = {
+      id: a.id,
+      apiName: a.augmentNameId || null,
+      name: a.nameTRA || a.augmentNameId || `Augment ${a.id}`,
+      rarity: a.rarity ?? null,
+      rarityLabel: rarity
+        ? rarity.charAt(0).toUpperCase() + rarity.slice(1)
+        : 'Unknown',
+      desc: a.summaryDescription || '',
+      iconUrl: normalizeCdragonIconPath(icon),
+      icon: null,
+      wikiDescription: '',
+      wikiNotes: '',
+      wikiTier: null,
+    };
+  }
+  return byId;
+}
+
+async function writeArenaIndex(byId) {
+  const payload = {
+    fetchedAt: new Date().toISOString(),
+    source: 'CommunityDragon cherry-augments.json (all platform IDs)',
+    byId,
+  };
+  await fsp.writeFile(ARENA_INDEX_FILE, JSON.stringify(payload, null, 2));
+  console.log(`[Output] Wrote ${ARENA_INDEX_FILE}`);
 }
 
 async function fetchWikiRaw() {
@@ -191,10 +243,15 @@ async function writeOutput(table) {
 
 async function main() {
   await ensureIconDirectory();
-  const [cdragonList, wikiRaw] = await Promise.all([fetchCdragon(), fetchWikiRaw()]);
+  const [cdragonList, cherryList, wikiRaw] = await Promise.all([
+    fetchCdragon(),
+    fetchCherryCatalog(),
+    fetchWikiRaw(),
+  ]);
   const wikiByNameLower = parseWiki(wikiRaw);
   const table = await buildMergedTable(cdragonList, wikiByNameLower);
   await writeOutput(table);
+  await writeArenaIndex(buildArenaIndex(cherryList));
 }
 
 if (require.main === module) {
@@ -206,6 +263,9 @@ if (require.main === module) {
 
 module.exports = {
   fetchCdragon,
+  fetchCherryCatalog,
+  buildArenaIndex,
+  writeArenaIndex,
   fetchWikiRaw,
   parseWiki,
   buildMergedTable,
