@@ -5,6 +5,7 @@
  */
 
 var fs = require('fs');
+var path = require('path');
 var axios = require('axios');
 var shell = require('shelljs');
 require('dotenv/config')
@@ -19,6 +20,44 @@ var StateManager = require('./core/js/state_manager.js');
 var LogHandler = require('./core/js/log_handler.js');
 
 var logger = LogHandler.build_logger(__dirname + "/" + config.log_folder);
+
+// Deployment status marker. The webhook runs as www-data and cannot write into
+// the bots-owned repo, so it writes this shared marker instead. Keep the legacy
+// repo-local marker as a fallback for older deploy scripts.
+const LEGACY_UPDATE_MARKER = path.join(__dirname, 'updated.txt');
+const DEPLOY_UPDATE_MARKER = '/var/www/data/modbot_updated.txt';
+const DEPLOY_UPDATE_SEEN = path.join(__dirname, 'data', '.modbot_update_seen');
+
+function readMarkerMtime(markerPath) {
+    try {
+        return fs.statSync(markerPath).mtimeMs;
+    } catch (_err) {
+        return 0;
+    }
+}
+
+function hasDeployUpdate() {
+    const legacy = fs.existsSync(LEGACY_UPDATE_MARKER);
+    if (legacy) {
+        try { fs.unlinkSync(LEGACY_UPDATE_MARKER); } catch (_err) {}
+    }
+
+    const markerMtime = readMarkerMtime(DEPLOY_UPDATE_MARKER);
+    let seenMtime = 0;
+    try {
+        seenMtime = Number(fs.readFileSync(DEPLOY_UPDATE_SEEN, 'utf8')) || 0;
+    } catch (_err) {}
+
+    if (markerMtime > 0) {
+        try {
+            fs.mkdirSync(path.dirname(DEPLOY_UPDATE_SEEN), { recursive: true });
+            fs.writeFileSync(DEPLOY_UPDATE_SEEN, String(markerMtime));
+        } catch (err) {
+            logger.warn(`Could not persist deploy marker state: ${err.message}`);
+        }
+    }
+    return legacy || markerMtime > seenMtime;
+}
 
 // Define the list of channels for auto-chat
 const autoChatChannels = ['1373188051760709752']; // Replace with actual channel IDs
@@ -75,9 +114,8 @@ async function botInit() {
     var channel = await client.channels.fetch(config.default_channel).catch(() => null);
     if (!channel) {
         logger.error('[botInit] Could not fetch default channel: ' + config.default_channel);
-    } else if (fs.existsSync("updated.txt")) {
+    } else if (hasDeployUpdate()) {
         channel.send({ content: config.startup_messages.update });
-        fs.unlinkSync("updated.txt");
     } else {
         channel.send({ content: config.startup_messages.restart });
     }

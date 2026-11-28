@@ -31,7 +31,11 @@ const {
 } = require('./lib/match_tags.js');
 const MatchArchive = require('./lib/match_archive.js');
 const { prepareArenaScoreboardData, buildChampionIdMap } = require('./lib/arena_scoreboard.js');
-const { ensureMayhemAugmentIndexForPayload } = require('./lib/mayhem_augment_refresh.js');
+const {
+  ensureMayhemAugmentIndexForPayload,
+  INDEX_FILE: MAYHEM_AUGMENT_INDEX_FILE,
+  SEED_INDEX_FILE: MAYHEM_SEED_INDEX_FILE,
+} = require('./lib/mayhem_augment_refresh.js');
 const {
   isMatchEventPayload,
   normalizeMatchEvent,
@@ -1116,21 +1120,25 @@ function getWikiAugmentEntry(name) {
   return data[name] || lower[String(name).toLowerCase()] || null;
 }
 
-const MAYHEM_AUGMENT_INDEX_FILE = path.join(__dirname, 'mayhem_augment_index.json');
-let mayhemAugmentIndexCache = { mtimeMs: 0, data: { modes: {} } };
+let mayhemAugmentIndexCache = { mtimeMs: 0, path: null, data: { modes: {} } };
 
 function loadMayhemAugmentIndex() {
-  try {
-    const stat = fs.statSync(MAYHEM_AUGMENT_INDEX_FILE);
-    if (stat.mtimeMs !== mayhemAugmentIndexCache.mtimeMs) {
-      mayhemAugmentIndexCache = {
-        mtimeMs: stat.mtimeMs,
-        data: JSON.parse(fs.readFileSync(MAYHEM_AUGMENT_INDEX_FILE, 'utf8')),
-      };
-    }
-  } catch (err) {
-    if (err?.code !== 'ENOENT' && logger) {
-      logger.error('[Infographic] Failed to load mayhem_augment_index.json', err);
+  const candidates = [MAYHEM_AUGMENT_INDEX_FILE, MAYHEM_SEED_INDEX_FILE];
+  for (const indexPath of candidates) {
+    try {
+      const stat = fs.statSync(indexPath);
+      if (stat.mtimeMs !== mayhemAugmentIndexCache.mtimeMs || indexPath !== mayhemAugmentIndexCache.path) {
+        mayhemAugmentIndexCache = {
+          mtimeMs: stat.mtimeMs,
+          path: indexPath,
+          data: JSON.parse(fs.readFileSync(indexPath, 'utf8')),
+        };
+      }
+      return mayhemAugmentIndexCache.data;
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && logger) {
+        logger.error(`[Infographic] Failed to load ${path.basename(indexPath)}`, err);
+      }
     }
   }
   return mayhemAugmentIndexCache.data;

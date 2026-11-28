@@ -9,5 +9,11 @@ modules/league/match_archive/
 modules/league/mayhem_wiki_data.json
 modules/league/arena_wiki_data.json
 modules/league/arena_augment_cache.json
+modules/league/augment_ids.json
+modules/league/mayhem_augment_index.json
+modules/league/arena_augment_index.json
 modules/league/assets/arena/
+modules/league/assets/mayhem/
+data/
+matchJSONs/
 docs/

@@ -21,7 +21,9 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
-const ARENA_INDEX_FILE = path.join(__dirname, '..', 'arena_augment_index.json');
+const RUNTIME_DIR = path.join(__dirname, '..', '..', 'data', 'augments');
+const ARENA_INDEX_FILE = path.join(RUNTIME_DIR, 'arena_augment_index.json');
+const SEED_ARENA_INDEX_FILE = path.join(__dirname, '..', 'arena_augment_index.json');
 const MERGED_FILE = path.join(__dirname, '..', 'arena_wiki_data.json');
 const ICON_DIR = path.join(__dirname, '..', 'assets', 'arena');
 const CACHE_FILE = path.join(__dirname, '..', 'arena_augment_cache.json');
@@ -107,25 +109,30 @@ function indexCdragonList(list) {
 }
 
 function loadArenaIndexFromDisk(logger) {
-  try {
-    if (!fs.existsSync(ARENA_INDEX_FILE)) return null;
-    const parsed = JSON.parse(fs.readFileSync(ARENA_INDEX_FILE, 'utf8'));
-    if (!parsed || !parsed.byId || typeof parsed.byId !== 'object') return null;
-    logger?.info?.('[ArenaAugments] Loaded Arena augment index', {
-      count: Object.keys(parsed.byId).length,
-      fetchedAt: parsed.fetchedAt,
-    });
-    return {
-      fetchedAt: Date.parse(parsed.fetchedAt) || 0,
-      byId: parsed.byId,
-      source: 'arena-index',
-    };
-  } catch (err) {
-    logger?.warn?.('[ArenaAugments] Failed to read Arena augment index', {
-      err: err?.message,
-    });
-    return null;
+  const candidates = [ARENA_INDEX_FILE, SEED_ARENA_INDEX_FILE];
+  for (const indexPath of candidates) {
+    try {
+      if (!fs.existsSync(indexPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      if (!parsed || !parsed.byId || typeof parsed.byId !== 'object') continue;
+      logger?.info?.('[ArenaAugments] Loaded Arena augment index', {
+        path: indexPath,
+        count: Object.keys(parsed.byId).length,
+        fetchedAt: parsed.fetchedAt,
+      });
+      return {
+        fetchedAt: Date.parse(parsed.fetchedAt) || 0,
+        byId: parsed.byId,
+        source: indexPath === ARENA_INDEX_FILE ? 'arena-index' : 'arena-index-seed',
+      };
+    } catch (err) {
+      logger?.warn?.('[ArenaAugments] Failed to read Arena augment index', {
+        path: indexPath,
+        err: err?.message,
+      });
+    }
   }
+  return null;
 }
 
 function loadMergedFromDisk(logger) {

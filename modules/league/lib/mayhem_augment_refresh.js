@@ -10,7 +10,9 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
-const INDEX_FILE = path.join(__dirname, '..', 'mayhem_augment_index.json');
+const RUNTIME_DIR = path.join(__dirname, '..', '..', 'data', 'augments');
+const INDEX_FILE = path.join(RUNTIME_DIR, 'mayhem_augment_index.json');
+const SEED_INDEX_FILE = path.join(__dirname, '..', 'mayhem_augment_index.json');
 const WIKI_FILE = path.join(__dirname, '..', 'mayhem_wiki_data.json');
 const METADATA_URL =
   'https://raw.communitydragon.org/latest/content-metadata.json';
@@ -72,7 +74,7 @@ function isNewerPatch(liveVersion, cachedVersion) {
 }
 
 function readIndexVersion() {
-  const index = readJson(INDEX_FILE);
+  const index = readJson(INDEX_FILE) || readJson(SEED_INDEX_FILE);
   return index?.version || index?.patch || null;
 }
 
@@ -154,6 +156,7 @@ function buildIndex(catalog, lists, wiki, version) {
 }
 
 async function writeIndex(index) {
+  fs.mkdirSync(RUNTIME_DIR, { recursive: true });
   const temp = `${INDEX_FILE}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(index, null, 2));
   fs.renameSync(temp, INDEX_FILE);
@@ -235,6 +238,7 @@ function isMayhemPayload(payload) {
 
 module.exports = {
   INDEX_FILE,
+  SEED_INDEX_FILE,
   refreshMayhemAugmentIndex,
   ensureMayhemAugmentIndexForPayload,
   isNewerPatch,

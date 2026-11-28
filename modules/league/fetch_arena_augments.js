@@ -34,7 +34,8 @@ const CDRAGON_GAME_BASE = 'https://raw.communitydragon.org/latest/game';
 const WIKI_URL = 'https://wiki.leagueoflegends.com/en-us/Module:ArenaAugmentData/data?action=raw';
 
 const OUTPUT_FILE = path.join(__dirname, 'arena_wiki_data.json');
-const ARENA_INDEX_FILE = path.join(__dirname, 'arena_augment_index.json');
+const RUNTIME_DIR = path.join(__dirname, '..', '..', 'data', 'augments');
+const ARENA_INDEX_FILE = path.join(RUNTIME_DIR, 'arena_augment_index.json');
 const ICON_DIR = path.join(__dirname, 'assets', 'arena');
 
 const RARITY_LABELS = { 0: 'Silver', 1: 'Gold', 2: 'Prismatic', 4: 'Apex' };
@@ -111,6 +112,7 @@ function buildArenaIndex(cherryList) {
 }
 
 async function writeArenaIndex(byId) {
+  await fsp.mkdir(RUNTIME_DIR, { recursive: true });
   const payload = {
     fetchedAt: new Date().toISOString(),
     source: 'CommunityDragon cherry-augments.json (all platform IDs)',
