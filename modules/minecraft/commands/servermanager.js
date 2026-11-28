@@ -1,4 +1,5 @@
 const { execFile } = require('child_process');
+const { isIPv4 } = require('node:net');
 
 module.exports = {
     name: 'servermanager',
@@ -78,34 +79,47 @@ module.exports = {
         // Keep ModBot free of systemd/service-name details.
         const helper = '/usr/local/sbin/mc-admin';
         const helperArgs = [action, serverDetails.short_name];
-        if (serverDetails.backend_ip) {
+
+        if (serverDetails.backend_ip !== undefined &&
+            serverDetails.backend_ip !== null &&
+            serverDetails.backend_ip !== '') {
+            if (typeof serverDetails.backend_ip !== 'string' ||
+                !isIPv4(serverDetails.backend_ip)) {
+                this.logger.error(`Servermanager: Invalid backend_ip for "${serverDetails.short_name}": ${JSON.stringify(serverDetails.backend_ip)}`);
+                return message.reply({ content: 'The server backend address is invalid. Refusing to run the command.' });
+            }
             helperArgs.push(serverDetails.backend_ip);
         }
 
         this.logger.info(`Servermanager: User ${message.author.tag} attempting: sudo ${helper} ${helperArgs.join(' ')}`);
-        message.channel.send({ content: `Attempting to ${action} server "${serverDetails.display_name}" via mc-admin...` });
+        await message.channel.send({ content: `Attempting to ${action} server "${serverDetails.display_name}" via mc-admin...` });
 
-        execFile('/usr/bin/sudo', [helper, ...helperArgs], { timeout: 300000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-            if (error) {
-                this.logger.error(`Servermanager: Error executing mc-admin ${helperArgs.join(' ')}: ${error.message}`);
-                if (stderr) this.logger.error(`Servermanager: stderr: ${stderr}`);
-                return message.channel.send({ content: `Failed to ${action} server "${serverDetails.display_name}". Error: ${error.message}. Check bot logs for details.` });
-            }
+        execFile('/usr/bin/sudo', [helper, ...helperArgs], { timeout: 300000, maxBuffer: 1024 * 1024 }, async (error, stdout, stderr) => {
+            try {
+                if (error) {
+                    this.logger.error(`Servermanager: Error executing mc-admin ${helperArgs.join(' ')}: ${error.message}`);
+                    if (stderr) this.logger.error(`Servermanager: stderr: ${stderr}`);
+                    await message.channel.send({ content: `Failed to ${action} server "${serverDetails.display_name}". Error: ${error.message}. Check bot logs for details.` });
+                    return;
+                }
 
-            let outputMessage = `Server "${serverDetails.display_name}" ${action} command processed.\n`;
-            if (stdout) {
-                this.logger.info(`Servermanager: stdout for mc-admin ${helperArgs.join(' ')}: ${stdout}`);
-                outputMessage += `Output:\n\`\`\`\n${stdout}\n\`\`\`\n`;
-            }
-            if (stderr) {
-                this.logger.warn(`Servermanager: stderr for mc-admin ${helperArgs.join(' ')} (might be informational): ${stderr}`);
-                outputMessage += `Info/Warnings:\n\`\`\`\n${stderr}\n\`\`\`\n`;
-            }
-            if (!stdout && !stderr) {
-                outputMessage += "No specific output from the command.";
-            }
+                let outputMessage = `Server "${serverDetails.display_name}" ${action} command processed.\n`;
+                if (stdout) {
+                    this.logger.info(`Servermanager: stdout for mc-admin ${helperArgs.join(' ')}: ${stdout}`);
+                    outputMessage += `Output:\n\`\`\`\n${stdout}\n\`\`\`\n`;
+                }
+                if (stderr) {
+                    this.logger.warn(`Servermanager: stderr for mc-admin ${helperArgs.join(' ')} (might be informational): ${stderr}`);
+                    outputMessage += `Info/Warnings:\n\`\`\`\n${stderr}\n\`\`\`\n`;
+                }
+                if (!stdout && !stderr) {
+                    outputMessage += "No specific output from the command.";
+                }
 
-            message.channel.send({ content: outputMessage });
+                await message.channel.send({ content: outputMessage });
+            } catch (sendError) {
+                this.logger.error(`Servermanager: Failed to send Discord response: ${sendError.message}`);
+            }
         });
     }
 };
