@@ -5,7 +5,7 @@ const path = require('path');
 const {
   getLiveVersion,
   readIndexVersion,
-  isNewerPatch,
+  isNewerVersion,
   refreshMayhemAugmentIndex,
 } = require('./lib/mayhem_augment_refresh.js');
 
@@ -189,7 +189,7 @@ async function main() {
     const force = process.argv.includes('--force');
     const liveVersion = await getLiveVersion();
     const cachedVersion = readIndexVersion();
-    if (!force && cachedVersion && liveVersion && !isNewerPatch(liveVersion, cachedVersion)) {
+    if (!force && cachedVersion && liveVersion && !isNewerVersion(liveVersion, cachedVersion)) {
       console.log(`Mayhem augment data is current (${cachedVersion}); use --force to refresh.`);
       return;
     }

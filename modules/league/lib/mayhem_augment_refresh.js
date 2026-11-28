@@ -9,8 +9,9 @@
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
+const { patchLabel, isNewerVersion } = require('./augment_version.js');
 
-const RUNTIME_DIR = path.join(__dirname, '..', '..', 'data', 'augments');
+const RUNTIME_DIR = path.join(__dirname, '..', 'data', 'augments');
 const INDEX_FILE = path.join(RUNTIME_DIR, 'mayhem_augment_index.json');
 const SEED_INDEX_FILE = path.join(__dirname, '..', 'mayhem_augment_index.json');
 const WIKI_FILE = path.join(__dirname, '..', 'mayhem_wiki_data.json');
@@ -35,7 +36,9 @@ const NAME_OVERRIDES = {
 
 let refreshPromise = null;
 let lastVersionCheck = 0;
+let lastFailureAt = 0;
 const VERSION_CHECK_TTL_MS = 30 * 60 * 1000;
+const FAILURE_BACKOFF_MS = 5 * 60 * 1000;
 
 function readJson(filePath, fallback = null) {
   try {
@@ -51,26 +54,6 @@ function normalizeName(value) {
     .replace(/quest:/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
-}
-
-function numericParts(version) {
-  return (String(version || '').match(/\d+/g) || []).map(Number);
-}
-
-function patchKey(version) {
-  return numericParts(version).slice(0, 2).join('.');
-}
-
-function isNewerPatch(liveVersion, cachedVersion) {
-  const live = patchKey(liveVersion);
-  const cached = patchKey(cachedVersion);
-  if (!live || !cached) return true;
-  const a = live.split('.').map(Number);
-  const b = cached.split('.').map(Number);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  }
-  return false;
 }
 
 function readIndexVersion() {
@@ -147,7 +130,7 @@ function buildIndex(catalog, lists, wiki, version) {
 
   return {
     version: version || 'latest',
-    patch: patchKey(version),
+    patch: patchLabel(version),
     generatedAt: new Date().toISOString(),
     source:
       'CommunityDragon cherry-augments.json + augment-lists.json; wiki names joined locally',
@@ -157,15 +140,23 @@ function buildIndex(catalog, lists, wiki, version) {
 
 async function writeIndex(index) {
   fs.mkdirSync(RUNTIME_DIR, { recursive: true });
-  const temp = `${INDEX_FILE}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(index, null, 2));
-  fs.renameSync(temp, INDEX_FILE);
+  const temp = `${INDEX_FILE}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(index, null, 2));
+    fs.renameSync(temp, INDEX_FILE);
+  } finally {
+    try { fs.unlinkSync(temp); } catch (_err) {}
+  }
 }
 
-async function refreshMayhemAugmentIndex({ force = false, version = null, liveVersion = null, logger = null } = {}) {
-  const resolvedLiveVersion = liveVersion || (await getLiveVersion()) || version;
+async function refreshMayhemAugmentIndex({ force = false, version = null, liveVersion, logger = null } = {}) {
+  // `undefined` means "look it up"; `null` means the caller already tried and
+  // metadata was unavailable, so do not hit the endpoint twice.
+  const resolvedLiveVersion = liveVersion !== undefined
+    ? liveVersion
+    : ((await getLiveVersion()) || version);
   const cachedVersion = readIndexVersion();
-  if (!force && cachedVersion && resolvedLiveVersion && !isNewerPatch(resolvedLiveVersion, cachedVersion)) {
+  if (!force && cachedVersion && resolvedLiveVersion && !isNewerVersion(resolvedLiveVersion, cachedVersion)) {
     return { updated: false, version: cachedVersion, reason: 'up-to-date' };
   }
 
@@ -177,6 +168,7 @@ async function refreshMayhemAugmentIndex({ force = false, version = null, liveVe
     const wiki = readJson(WIKI_FILE, {}) || {};
     const index = buildIndex(catalog, lists, wiki, resolvedLiveVersion || cachedVersion);
     await writeIndex(index);
+    lastFailureAt = 0;
     logger?.info?.('[MayhemAugments] Refreshed augment index', {
       version: index.version,
       patch: index.patch,
@@ -186,6 +178,8 @@ async function refreshMayhemAugmentIndex({ force = false, version = null, liveVe
     });
     return { updated: true, version: index.version, patch: index.patch };
   } catch (err) {
+    lastVersionCheck = 0;
+    lastFailureAt = Date.now();
     logger?.warn?.('[MayhemAugments] Refresh failed; keeping existing index', {
       err: err?.message,
       cachedVersion,
@@ -194,41 +188,46 @@ async function refreshMayhemAugmentIndex({ force = false, version = null, liveVe
   }
 }
 
-async function ensureMayhemAugmentIndexForPayload(payload, logger = null) {
-  if (!payload || !isMayhemPayload(payload)) {
-    return { updated: false, reason: 'not-mayhem' };
-  }
-
-  const gamePatch = payload.gameVersion || null;
+async function ensureMayhemAugmentIndex({
+  logger = null,
+  force = false,
+} = {}) {
   const cachedVersion = readIndexVersion();
-  if (gamePatch && cachedVersion && !isNewerPatch(gamePatch, cachedVersion)) {
-    return { updated: false, version: cachedVersion, reason: 'up-to-date' };
+  if (!force && lastFailureAt && Date.now() - lastFailureAt < FAILURE_BACKOFF_MS) {
+    return { updated: false, version: cachedVersion, reason: 'retry-backoff' };
+  }
+  if (!force && cachedVersion && Date.now() - lastVersionCheck < VERSION_CHECK_TTL_MS) {
+    return { updated: false, version: cachedVersion, reason: 'up-to-date-cached' };
   }
 
-  // EOG payloads often omit gameVersion. Poll CDragon metadata at most every
-  // 30 minutes so a patch rollover is still detected without a network call on
-  // every match.
-  let liveVersion = null;
-  if (!gamePatch) {
-    if (cachedVersion && Date.now() - lastVersionCheck < VERSION_CHECK_TTL_MS) {
-      return { updated: false, version: cachedVersion, reason: 'up-to-date-cached' };
-    }
-    liveVersion = await getLiveVersion();
-    lastVersionCheck = Date.now();
-    if (cachedVersion && liveVersion && !isNewerPatch(liveVersion, cachedVersion)) {
-      return { updated: false, version: cachedVersion, reason: 'up-to-date-metadata' };
-    }
+  // The payload's gameVersion is a Riot four-part build, while CDragon uses a
+  // different concatenated build. Use CDragon metadata as the only version
+  // source; poll it at most every 30 minutes.
+  const liveVersion = await getLiveVersion();
+  lastVersionCheck = Date.now();
+  if (!force && cachedVersion && liveVersion && !isNewerVersion(liveVersion, cachedVersion)) {
+    return { updated: false, version: cachedVersion, reason: 'up-to-date-metadata' };
+  }
+  if (!force && cachedVersion && !liveVersion) {
+    return { updated: false, version: cachedVersion, reason: 'version-unavailable' };
   }
 
   if (refreshPromise) return refreshPromise;
   refreshPromise = refreshMayhemAugmentIndex({
-    version: gamePatch || liveVersion,
+    force,
     liveVersion,
     logger,
   }).finally(() => {
     refreshPromise = null;
   });
   return refreshPromise;
+}
+
+async function ensureMayhemAugmentIndexForPayload(payload, logger = null) {
+  if (!payload || !isMayhemPayload(payload)) {
+    return { updated: false, reason: 'not-mayhem' };
+  }
+  return ensureMayhemAugmentIndex({ logger });
 }
 
 function isMayhemPayload(payload) {
@@ -240,9 +239,10 @@ module.exports = {
   INDEX_FILE,
   SEED_INDEX_FILE,
   refreshMayhemAugmentIndex,
+  ensureMayhemAugmentIndex,
   ensureMayhemAugmentIndexForPayload,
-  isNewerPatch,
-  patchKey,
+  isNewerVersion,
+  patchLabel,
   readIndexVersion,
   getLiveVersion,
   buildIndex,

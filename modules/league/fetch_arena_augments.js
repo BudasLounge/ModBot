@@ -13,9 +13,10 @@
  *   - modules/league/arena_wiki_data.json — merged augment table keyed by
  *     augment id (string). Each entry has the canonical CDragon fields plus
  *     wiki-derived `wikiDescription`, `wikiNotes`, `wikiTier` when available.
- *   - modules/league/arena_augment_index.json — cherry-augments catalog keyed
- *     by platform ID. This is the authoritative lookup for post-game
- *     `augmentPlatformIds`, including IDs absent from arena/en_us.json.
+ *   - modules/league/data/augments/arena_augment_index.json — runtime
+ *     cherry-augments catalog keyed by platform ID. This is the authoritative
+ *     lookup for post-game `augmentPlatformIds`, including IDs absent from
+ *     arena/en_us.json.
  *   - modules/league/assets/arena/<id>.png — downloaded icon, mirroring the
  *     mayhem layout so the scoreboard can read icons from disk as base64.
  *
@@ -26,16 +27,20 @@ const axios = require('axios');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
+const {
+  INDEX_FILE: ARENA_INDEX_FILE,
+  buildArenaIndex,
+  writeArenaIndex,
+  getLiveVersion,
+  normalizeCdragonIconPath,
+} = require('./lib/arena_augment_refresh.js');
 
 const CDRAGON_URL = 'https://raw.communitydragon.org/latest/cdragon/arena/en_us.json';
 const CHERRY_CATALOG_URL =
   'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json';
-const CDRAGON_GAME_BASE = 'https://raw.communitydragon.org/latest/game';
 const WIKI_URL = 'https://wiki.leagueoflegends.com/en-us/Module:ArenaAugmentData/data?action=raw';
 
 const OUTPUT_FILE = path.join(__dirname, 'arena_wiki_data.json');
-const RUNTIME_DIR = path.join(__dirname, '..', '..', 'data', 'augments');
-const ARENA_INDEX_FILE = path.join(RUNTIME_DIR, 'arena_augment_index.json');
 const ICON_DIR = path.join(__dirname, 'assets', 'arena');
 
 const RARITY_LABELS = { 0: 'Silver', 1: 'Gold', 2: 'Prismatic', 4: 'Apex' };
@@ -50,17 +55,6 @@ const httpClient = axios.create({ timeout: 30000 });
 
 function isNotFoundError(err) {
   return err?.response?.status === 404;
-}
-
-function normalizeCdragonIconPath(iconPath) {
-  if (!iconPath) return null;
-  let p = String(iconPath).trim();
-  if (!p) return null;
-  p = p.replace(/^\/+/, '');
-  p = p.replace(/^lol-game-data\/assets\//i, '');
-  p = p.toLowerCase();
-  p = p.replace(/\.(dds|tex)$/i, '.png');
-  return `${CDRAGON_GAME_BASE}/assets/${p}`;
 }
 
 async function ensureIconDirectory() {
@@ -84,42 +78,6 @@ async function fetchCherryCatalog() {
   if (!list.length) throw new Error('CDragon cherry-augments payload had no augments');
   console.log(`[CDragon] Loaded ${list.length} cherry-augment platform IDs`);
   return list;
-}
-
-function buildArenaIndex(cherryList) {
-  const byId = {};
-  for (const a of cherryList || []) {
-    if (!a || a.id === undefined || a.id === null) continue;
-    const icon = a.augmentLargeIconPath || a.augmentSmallIconPath || null;
-    const rarity = String(a.rarity || '').replace(/^k/, '');
-    byId[String(a.id)] = {
-      id: a.id,
-      apiName: a.augmentNameId || null,
-      name: a.nameTRA || a.augmentNameId || `Augment ${a.id}`,
-      rarity: a.rarity ?? null,
-      rarityLabel: rarity
-        ? rarity.charAt(0).toUpperCase() + rarity.slice(1)
-        : 'Unknown',
-      desc: a.summaryDescription || '',
-      iconUrl: normalizeCdragonIconPath(icon),
-      icon: null,
-      wikiDescription: '',
-      wikiNotes: '',
-      wikiTier: null,
-    };
-  }
-  return byId;
-}
-
-async function writeArenaIndex(byId) {
-  await fsp.mkdir(RUNTIME_DIR, { recursive: true });
-  const payload = {
-    fetchedAt: new Date().toISOString(),
-    source: 'CommunityDragon cherry-augments.json (all platform IDs)',
-    byId,
-  };
-  await fsp.writeFile(ARENA_INDEX_FILE, JSON.stringify(payload, null, 2));
-  console.log(`[Output] Wrote ${ARENA_INDEX_FILE}`);
 }
 
 async function fetchWikiRaw() {
@@ -233,8 +191,9 @@ async function buildMergedTable(cdragonList, wikiByNameLower) {
   return out;
 }
 
-async function writeOutput(table) {
+async function writeOutput(table, gameVersion = null) {
   const payload = {
+    gameVersion: gameVersion || 'latest',
     fetchedAt: new Date().toISOString(),
     source: { cdragon: CDRAGON_URL, wiki: WIKI_URL },
     byId: table,
@@ -245,6 +204,7 @@ async function writeOutput(table) {
 
 async function main() {
   await ensureIconDirectory();
+  const gameVersion = await getLiveVersion();
   const [cdragonList, cherryList, wikiRaw] = await Promise.all([
     fetchCdragon(),
     fetchCherryCatalog(),
@@ -252,8 +212,9 @@ async function main() {
   ]);
   const wikiByNameLower = parseWiki(wikiRaw);
   const table = await buildMergedTable(cdragonList, wikiByNameLower);
-  await writeOutput(table);
-  await writeArenaIndex(buildArenaIndex(cherryList));
+  await writeOutput(table, gameVersion);
+  writeArenaIndex(buildArenaIndex(cherryList, gameVersion));
+  console.log(`[Output] Wrote ${ARENA_INDEX_FILE} (${gameVersion || 'latest'})`);
 }
 
 if (require.main === module) {

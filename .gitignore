@@ -15,5 +15,6 @@ modules/league/arena_augment_index.json
 modules/league/assets/arena/
 modules/league/assets/mayhem/
 data/
+modules/league/data/
 matchJSONs/
 docs/

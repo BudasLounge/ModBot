@@ -31,32 +31,75 @@ const DEPLOY_UPDATE_SEEN = path.join(__dirname, 'data', '.modbot_update_seen');
 function readMarkerMtime(markerPath) {
     try {
         return fs.statSync(markerPath).mtimeMs;
-    } catch (_err) {
+    } catch (err) {
+        if (err?.code !== 'ENOENT') {
+            logger.warn(`Could not read deploy marker ${markerPath}: ${err.message}`);
+        }
         return 0;
     }
 }
 
-function hasDeployUpdate() {
+// Read the pending deploy state without consuming it. The marker is only
+// marked as seen after Discord confirms the startup message, so a failed
+// send is retried on the next boot instead of silently becoming "restarted".
+function getPendingDeployUpdate() {
     const legacy = fs.existsSync(LEGACY_UPDATE_MARKER);
-    if (legacy) {
-        try { fs.unlinkSync(LEGACY_UPDATE_MARKER); } catch (_err) {}
-    }
-
     const markerMtime = readMarkerMtime(DEPLOY_UPDATE_MARKER);
     let seenMtime = 0;
     try {
         seenMtime = Number(fs.readFileSync(DEPLOY_UPDATE_SEEN, 'utf8')) || 0;
-    } catch (_err) {}
+    } catch (err) {
+        if (err?.code !== 'ENOENT') {
+            logger.warn(`Could not read deploy marker state: ${err.message}`);
+        }
+    }
 
-    if (markerMtime > 0) {
+    if (!legacy && markerMtime <= seenMtime) return null;
+    return { legacy, markerMtime };
+}
+
+function markDeployUpdateNotified(pending) {
+    if (!pending) return;
+    let persisted = true;
+    if (pending.markerMtime > 0) {
         try {
             fs.mkdirSync(path.dirname(DEPLOY_UPDATE_SEEN), { recursive: true });
-            fs.writeFileSync(DEPLOY_UPDATE_SEEN, String(markerMtime));
+            const tempPath = `${DEPLOY_UPDATE_SEEN}.tmp`;
+            fs.writeFileSync(tempPath, String(pending.markerMtime));
+            fs.renameSync(tempPath, DEPLOY_UPDATE_SEEN);
         } catch (err) {
+            persisted = false;
             logger.warn(`Could not persist deploy marker state: ${err.message}`);
         }
     }
-    return legacy || markerMtime > seenMtime;
+    if (pending.legacy && persisted) {
+        try { fs.unlinkSync(LEGACY_UPDATE_MARKER); } catch (_err) {}
+    }
+}
+
+function warmAugmentIndexes() {
+    // Patch-aware data can be stale after a restart. Check both indexes in the
+    // background; match-time refreshes remain the fallback if this fails.
+    try {
+        const { ensureArenaAugmentIndex } = require('./modules/league/lib/arena_augment_refresh.js');
+        const { ensureMayhemAugmentIndex } = require('./modules/league/lib/mayhem_augment_refresh.js');
+        const checks = [
+            ['Arena', ensureArenaAugmentIndex({ logger })],
+            ['Mayhem', ensureMayhemAugmentIndex({ logger })],
+        ];
+        Promise.allSettled(checks.map(([, promise]) => promise)).then((results) => {
+            results.forEach((result, index) => {
+                const label = checks[index][0];
+                if (result.status === 'fulfilled' && result.value?.updated) {
+                    logger.info(`[Augments] ${label} index refreshed at startup`, result.value);
+                } else if (result.status === 'rejected') {
+                    logger.warn(`[Augments] ${label} startup refresh failed: ${result.reason?.message || result.reason}`);
+                }
+            });
+        });
+    } catch (err) {
+        logger.warn('[Augments] Startup index check could not be loaded: ' + err.message);
+    }
 }
 
 // Define the list of channels for auto-chat
@@ -112,13 +155,24 @@ async function botInit() {
     }
 
     var channel = await client.channels.fetch(config.default_channel).catch(() => null);
+    const deployUpdate = getPendingDeployUpdate();
     if (!channel) {
         logger.error('[botInit] Could not fetch default channel: ' + config.default_channel);
-    } else if (hasDeployUpdate()) {
-        channel.send({ content: config.startup_messages.update });
+    } else if (deployUpdate) {
+        try {
+            await channel.send({ content: config.startup_messages.update });
+            markDeployUpdateNotified(deployUpdate);
+        } catch (err) {
+            logger.error('[botInit] Could not send update notification: ' + err.message);
+        }
     } else {
-        channel.send({ content: config.startup_messages.restart });
+        try {
+            await channel.send({ content: config.startup_messages.restart });
+        } catch (err) {
+            logger.error('[botInit] Could not send restart notification: ' + err.message);
+        }
     }
+    warmAugmentIndexes();
     client.user.setActivity(config.bot_activity.name, { type: ActivityType.Playing });
 
     logger.info("Initialization of DnD scheduling messages starting...");

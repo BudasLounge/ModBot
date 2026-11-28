@@ -2,14 +2,14 @@
  * Arena (CHERRY) augment data loader.
  *
  * Loading strategy:
- *   1. Prefer the merged on-disk file produced by `fetch_arena_augments.js`
- *      (modules/league/arena_wiki_data.json). It carries CDragon's canonical
- *      ID→name mapping plus wiki-derived flavor (description, notes, tier).
- *      Local icons (assets/arena/<id>.png) are loaded as base64 data URIs so
- *      the puppeteer renderer doesn't need network/file access.
- *   2. Fall back to a live CommunityDragon cherry-augments catalog when the
- *      merged/index files are missing — this keeps a fresh environment
- *      functional without requiring the operator to run the fetch script.
+ *   1. Prefer the runtime platform-ID index produced by
+ *      `fetch_arena_augments.js`
+ *      (modules/league/data/augments/arena_augment_index.json).
+ *      It includes platform IDs absent from cdragon/arena/en_us.json.
+ *   2. Fall back to the merged wiki file, then the legacy cache, then a live
+ *      CommunityDragon cherry-augments fetch. Local icons
+ *      (assets/arena/<id>.png) are loaded as base64 data URIs when present.
+ *      Runtime/merged/generated files are intentionally not committed.
  *
  * Data sources:
  *   https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json
@@ -21,7 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
-const RUNTIME_DIR = path.join(__dirname, '..', '..', 'data', 'augments');
+const RUNTIME_DIR = path.join(__dirname, '..', 'data', 'augments');
 const ARENA_INDEX_FILE = path.join(RUNTIME_DIR, 'arena_augment_index.json');
 const SEED_ARENA_INDEX_FILE = path.join(__dirname, '..', 'arena_augment_index.json');
 const MERGED_FILE = path.join(__dirname, '..', 'arena_wiki_data.json');
@@ -48,8 +48,14 @@ function normalizeCdragonIconPath(iconPath) {
   if (!iconPath) return null;
   let p = String(iconPath).trim();
   if (!p) return null;
+  if (/^https?:\/\//i.test(p)) return p;
+
+  // CDragon exposes game files under /game/assets/. Client asset paths start
+  // with /lol-game-data/assets/ASSETS/, so both the mount prefix and the
+  // ASSETS directory must be removed before adding the CDragon /assets/.
   p = p.replace(/^\/+/, '');
   p = p.replace(/^lol-game-data\/assets\//i, '');
+  p = p.replace(/^assets\//i, '');
   p = p.toLowerCase();
   p = p.replace(/\.(dds|tex)$/i, '.png');
   return `${CDRAGON_GAME_BASE}/assets/${p}`;
@@ -108,22 +114,35 @@ function indexCdragonList(list) {
   return byId;
 }
 
+function statIndexFile(indexPath) {
+  try {
+    return fs.statSync(indexPath);
+  } catch (_err) {
+    return null;
+  }
+}
+
 function loadArenaIndexFromDisk(logger) {
   const candidates = [ARENA_INDEX_FILE, SEED_ARENA_INDEX_FILE];
   for (const indexPath of candidates) {
     try {
-      if (!fs.existsSync(indexPath)) continue;
+      const stat = statIndexFile(indexPath);
+      if (!stat) continue;
       const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
       if (!parsed || !parsed.byId || typeof parsed.byId !== 'object') continue;
       logger?.info?.('[ArenaAugments] Loaded Arena augment index', {
         path: indexPath,
         count: Object.keys(parsed.byId).length,
+        gameVersion: parsed.gameVersion || parsed.version || null,
         fetchedAt: parsed.fetchedAt,
       });
       return {
         fetchedAt: Date.parse(parsed.fetchedAt) || 0,
         byId: parsed.byId,
         source: indexPath === ARENA_INDEX_FILE ? 'arena-index' : 'arena-index-seed',
+        path: indexPath,
+        mtimeMs: stat.mtimeMs,
+        gameVersion: parsed.gameVersion || parsed.version || null,
       };
     } catch (err) {
       logger?.warn?.('[ArenaAugments] Failed to read Arena augment index', {
@@ -188,16 +207,27 @@ async function fetchFromCdragon(logger) {
  * Never throws — falls back to {} if all sources are unavailable.
  */
 async function getArenaAugmentIndex(logger) {
-  if (memoryCache?.byId) return memoryCache.byId;
-
-  // 1. Prefer the committed, patch-cross-referenced Arena index. This is the
-  //    same idea as the Mayhem index: cherry-augments.json keys are the IDs
-  //    that appear in match payloads, including IDs absent from cdragon/arena.
-  const arenaIndex = loadArenaIndexFromDisk(logger);
-  if (arenaIndex) {
-    memoryCache = arenaIndex;
-    return arenaIndex.byId;
+  // 1. Prefer the runtime, platform-ID Arena index. Reload it when the file
+  //    changes so an automatic patch refresh takes effect without a restart.
+  const runtimeStat = statIndexFile(ARENA_INDEX_FILE);
+  if (runtimeStat) {
+    const cacheIsCurrent = memoryCache?.path === ARENA_INDEX_FILE
+      && memoryCache.mtimeMs === runtimeStat.mtimeMs;
+    if (!cacheIsCurrent) {
+      const arenaIndex = loadArenaIndexFromDisk(logger);
+      if (arenaIndex) {
+        memoryCache = arenaIndex;
+        return arenaIndex.byId;
+      }
+    } else if (memoryCache?.byId) {
+      return memoryCache.byId;
+    }
+  } else if (memoryCache?.path === ARENA_INDEX_FILE) {
+    // The runtime index was removed; fall through to the other sources.
+    memoryCache = null;
   }
+
+  if (memoryCache?.byId) return memoryCache.byId;
 
   // 2. Prefer merged on-disk file (operator-controlled, includes wiki flavor + local icons).
   const merged = loadMergedFromDisk(logger);

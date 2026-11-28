@@ -36,6 +36,7 @@ const {
   INDEX_FILE: MAYHEM_AUGMENT_INDEX_FILE,
   SEED_INDEX_FILE: MAYHEM_SEED_INDEX_FILE,
 } = require('./lib/mayhem_augment_refresh.js');
+const { ensureArenaAugmentIndex } = require('./lib/arena_augment_refresh.js');
 const {
   isMatchEventPayload,
   normalizeMatchEvent,
@@ -816,15 +817,22 @@ async function fetchRiotRankForPuuid(puuid, queueLabel = '') {
 function rankedCurrentLabel(rank) {
   if (!rank) return 'Rank unavailable';
   const parts = [rank.tier, rank.division].filter(Boolean);
-  if (!parts.length) return rank.leaguePoints !== null ? `${rank.leaguePoints} LP` : 'Rank unavailable';
-  return `${parts.join(' ')}${rank.leaguePoints !== null ? ` (${rank.leaguePoints} LP)` : ' (LP unknown)'}`;
+  const lp = rank.leaguePoints;
+  if (!parts.length) return lp !== null && lp !== undefined ? `${lp} LP` : 'Rank unavailable';
+  return `${parts.join(' ')}${lp !== null && lp !== undefined ? ` (${lp} LP)` : ' (LP unknown)'}`;
+}
+
+function rankedLpNumber(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
 }
 
 function rankedDeltaBetween(pre, post) {
   if (!pre || !post) return null;
-  const oldLp = Number(pre.leaguePoints);
-  const newLp = Number(post.leaguePoints);
-  if (!Number.isFinite(oldLp) || !Number.isFinite(newLp)) return null;
+  const oldLp = rankedLpNumber(pre.leaguePoints);
+  const newLp = rankedLpNumber(post.leaguePoints);
+  if (oldLp === null || newLp === null) return null;
   const oldTier = String(pre.tier || '').toUpperCase();
   const newTier = String(post.tier || '').toUpperCase();
   const oldDiv = String(pre.division || pre.rank || '').toUpperCase();
@@ -849,6 +857,11 @@ function rankedMovement(pre, post) {
   if (!oldPos[0] || !newPos[0] || oldPos[0] === newPos[0] && oldPos[1] === newPos[1]) {
     return null;
   }
+  // An absent division is normal for Master+; it must not look like a
+  // division change within the same tier.
+  if (oldPos[0] === newPos[0] && (!oldPos[1] || !newPos[1])) {
+    return null;
+  }
   return newPos[0] > oldPos[0] || (newPos[0] === oldPos[0] && newPos[1] > oldPos[1])
     ? 'promoted'
     : 'demoted';
@@ -870,6 +883,7 @@ async function enrichRankedLpEntriesWithRiot(payload, rankedLpEntries = []) {
       rankedCurrent: rankInfo.rankedCurrent,
       rankedDelta: rankInfo.rankedDelta,
       rankedDeltaClass: rankInfo.rankedDeltaClass,
+      rankedPreGame: payload?.rankedPreGame || payload?.rankedSummary?.rankedPreGame || null,
     });
   }
 
@@ -879,7 +893,11 @@ async function enrichRankedLpEntriesWithRiot(payload, rankedLpEntries = []) {
     const current = await fetchRiotRankForPuuid(puuid, entry.rankedQueueLabel);
     if (!current) continue;
 
-    const previous = payload?.rankedPreGame || payload?.rankedSummary?.rankedPreGame || null;
+    // buildRankedLpEntries stores each uploader's own snapshot. Only fall
+    // back to the latest payload for callers that pass bare entries.
+    const previous = entry.rankedPreGame !== undefined
+      ? entry.rankedPreGame
+      : (payload?.rankedPreGame || payload?.rankedSummary?.rankedPreGame || null);
     const delta = rankedDeltaBetween(previous, current);
     const movement = rankedMovement(previous, current);
     entry.rankedTier = current.tier;
@@ -1058,6 +1076,7 @@ function buildRankedLpEntries(payloads = []) {
     const uploader = getUploaderInfo(payload);
     const playerName = (uploader?.name || 'Player').trim() || 'Player';
     const key = `${playerName.toLowerCase()}::${ranked.rankedQueueLabel || 'Ranked'}`;
+    const preGame = payload?.rankedPreGame || payload?.rankedSummary?.rankedPreGame || null;
 
     entriesByPlayerAndQueue.set(key, {
       playerName,
@@ -1068,6 +1087,10 @@ function buildRankedLpEntries(payloads = []) {
       rankedCurrent: ranked.rankedCurrent,
       rankedDelta: ranked.rankedDelta,
       rankedDeltaClass: ranked.rankedDeltaClass,
+      // Each bundle can contain several uploaders (e.g. a duo). Keep the
+      // pre-game snapshot with the entry it belongs to instead of applying
+      // the latest payload's snapshot to every player.
+      rankedPreGame: preGame ? { ...preGame } : null,
     });
   }
 
@@ -1904,15 +1927,34 @@ async function prepareScoreboardData(payload, uploaderInfos = [], rankedLpEntrie
   };
 }
 
+const AUGMENT_REFRESH_TIMEOUT_MS = 8000;
+
+function withTimeout(promise, timeoutMs, fallback) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), timeoutMs);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 async function generateInfographicImage(payload, uploaderInfos, rankedLpEntries = []) {
   try {
     if (isAramMayhem(payload)) {
-      const refresh = await ensureMayhemAugmentIndexForPayload(payload, logger);
+      const refresh = await withTimeout(
+        ensureMayhemAugmentIndexForPayload(payload, logger),
+        AUGMENT_REFRESH_TIMEOUT_MS,
+        { updated: false, timedOut: true }
+      );
       if (refresh.updated) {
         logger.info('[Infographic] Refreshed Mayhem augment index for new patch', {
           version: refresh.version,
           patch: refresh.patch,
         });
+      } else if (refresh.timedOut) {
+        logger.warn('[Infographic] Mayhem augment refresh still running; using current index');
       } else if (refresh.error) {
         logger.warn('[Infographic] Mayhem augment refresh failed; using cached index', {
           error: refresh.error,
@@ -1920,6 +1962,25 @@ async function generateInfographicImage(payload, uploaderInfos, rankedLpEntries 
       }
     }
     const arena = isArenaMatch(payload);
+    if (arena) {
+      const refresh = await withTimeout(
+        ensureArenaAugmentIndex({ payload, logger }),
+        AUGMENT_REFRESH_TIMEOUT_MS,
+        { updated: false, timedOut: true }
+      );
+      if (refresh.updated) {
+        logger.info('[Infographic] Refreshed Arena augment index for new patch', {
+          version: refresh.version,
+          patch: refresh.patch,
+        });
+      } else if (refresh.timedOut) {
+        logger.warn('[Infographic] Arena augment refresh still running; using current index');
+      } else if (refresh.error) {
+        logger.warn('[Infographic] Arena augment refresh failed; using cached index', {
+          error: refresh.error,
+        });
+      }
+    }
     const templateFile = arena
       ? 'match-template-arena.html'
       : (isAramMayhem(payload) ? 'match-template-mayhem.html' : 'match-template.html');
