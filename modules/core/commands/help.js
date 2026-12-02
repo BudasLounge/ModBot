@@ -13,10 +13,31 @@ module.exports = {
         var api = extra.api;
         var mod_handler = extra.module_handler;
 
+        // Discord rejects content over 2000 chars, so keep every message well under
+        // that (including the surrounding code fences) no matter how long the
+        // individual syntax/description strings are.
+        var MAX_CHUNK_LENGTH = 1900;
         var output = '```';
+
+        var flush = async () => {
+            if (output.length <= 3) {
+                return;
+            }
+            output += '```';
+            await message.channel.send({ content: output });
+            output = '```';
+        };
+
+        var appendLine = async (line) => {
+            if (output.length + line.length + 4 > MAX_CHUNK_LENGTH) {
+                await flush();
+            }
+            output += line + '\n';
+        };
+
         if(args.length > 1 && args[1]) {
             var module_name = args[1];
-            
+
             var respGetModule = await api.get('module', {
                 name: module_name
             });
@@ -30,7 +51,7 @@ module.exports = {
                 module_id: parseInt(respGetModule.modules[0].module_id),
                 server_id: message.guild.id
             });
-            
+
             if(mod_handler.modules.has(module_name) && respModEnabled.enabled_modules.length > 0) {
                 var selected_module = mod_handler.modules.get(module_name);
 
@@ -43,45 +64,36 @@ module.exports = {
                     }
                 }
 
-                var desc_space = 134 - longest_syntax.length - longest_module_name.length;
-                var numLines = 0;
+                var desc_space = Math.max(0, 134 - longest_syntax.length - longest_module_name.length);
 
                 for(var current_command_name of Array.from(selected_module.commands.keys())) {
                     var current_command = selected_module.commands.get(current_command_name);
 
-                    output += current_command.syntax;
+                    var line = current_command.syntax;
                     if(current_command.syntax.length < longest_syntax.length) {
                         for(var i=current_command.syntax.length; i < longest_syntax.length; i++) {
-                            output += " ";
+                            line += " ";
                         }
                     }
 
-                    output += " | " + selected_module.config.display_name;
+                    line += " | " + selected_module.config.display_name;
                     if(selected_module.config.display_name.length < longest_module_name.length) {
                         for(var i=selected_module.config.display_name.length; i < longest_module_name.length; i++) {
-                            output += " ";
+                            line += " ";
                         }
                     }
 
-                    output += " | ";
+                    line += " | ";
                     if(current_command.description.length > desc_space) {
-                        output += current_command.description.substring(0, desc_space - 3) + "...";
+                        line += current_command.description.substring(0, Math.max(0, desc_space - 3)) + "...";
                     } else {
-                        output += current_command.description;
+                        line += current_command.description;
                     }
 
-                    output += "\n";
-                    num_lines++;
-
-                    if(num_lines >= 14) {
-                        output += "```";
-                        message.channel.send({ content: output});
-                        output = "```";
-                        num_lines = 0;
-                    }
+                    await appendLine(line);
                 }
-                output += "```";
-                message.channel.send({ content: output});
+
+                await flush();
             } else {
                 message.channel.send({ content: "Sorry, I couldn't find that module!"});
             }
@@ -90,7 +102,7 @@ module.exports = {
             var longest_module_name = "";
             for(var current_module_name of Array.from(mod_handler.modules.keys())) {
                 var current_module = mod_handler.modules.get(current_module_name);
-                
+
                 var respModule = await api.get('module', {
                     name: current_module_name
                 });
@@ -119,8 +131,7 @@ module.exports = {
                 }
             }
 
-            var desc_space = 134 - longest_syntax.length - longest_module_name.length;
-            var num_lines = 0;
+            var desc_space = Math.max(0, 134 - longest_syntax.length - longest_module_name.length);
 
             for(var current_module_name of Array.from(mod_handler.modules.keys())) {
                 var current_module = mod_handler.modules.get(current_module_name);
@@ -142,41 +153,33 @@ module.exports = {
                     for(var current_command_name of Array.from(current_module.commands.keys())) {
                         var current_command = current_module.commands.get(current_command_name);
 
-                        output += current_command.syntax;
+                        var line = current_command.syntax;
                         if(current_command.syntax.length < longest_syntax.length) {
                             for(var i=current_command.syntax.length; i < longest_syntax.length; i++) {
-                                output += " ";
+                                line += " ";
                             }
                         }
 
-                        output += " | " + current_module.config.display_name;
+                        line += " | " + current_module.config.display_name;
                         if(current_module.config.display_name.length < longest_module_name.length) {
                             for(var i=current_module.config.display_name.length; i < longest_module_name.length; i++) {
-                                output += " ";
+                                line += " ";
                             }
                         }
 
-                        output += " | ";
+                        line += " | ";
                         if(current_command.description.length > desc_space) {
-                            output += current_command.description.substring(0, desc_space - 3) + "...";
+                            line += current_command.description.substring(0, Math.max(0, desc_space - 3)) + "...";
                         } else {
-                            output += current_command.description;
+                            line += current_command.description;
                         }
 
-                        output += "\n";
-
-                        num_lines++;
-                        if(num_lines >= 14) {
-                            output += "```";
-                            message.channel.send({ content: output});
-                            output = "```";
-                            num_lines = 0;
-                        }
+                        await appendLine(line);
                     }
                 }
             }
-            output += "```";
-            message.channel.send({ content: output});
+
+            await flush();
         }
     }
 };

@@ -14,6 +14,10 @@
  *   message.mentions.users.first()   → first USER option user
  *   message.mentions.members.first() → first USER option member
  */
+const { splitMessage } = require('./text_utils');
+
+const MAX_CONTENT_LENGTH = 2000;
+
 class InteractionAdapter {
 
     /**
@@ -28,6 +32,7 @@ class InteractionAdapter {
         this._firstMember = firstMember || null;
         this._logger = logger;
         this._hasEditedDeferredReply = false;
+        this._hasResponded = false;
 
         /** @type {import('discord.js').User} message.author equivalent */
         this.author = interaction.user;
@@ -70,29 +75,87 @@ class InteractionAdapter {
         if (typeof payload === 'string') {
             payload = { content: payload };
         }
+        if (payload === null || typeof payload !== 'object') {
+            payload = { content: String(payload) };
+        }
+
+        const content = typeof payload.content === 'string' ? payload.content : '';
+        if (content.length > MAX_CONTENT_LENGTH) {
+            // Discord rejects any content over 2000 characters outright. Split it
+            // into several messages instead of losing the whole response.
+            const chunks = splitMessage(content, { maxLength: MAX_CONTENT_LENGTH });
+            let last = null;
+            for (let i = 0; i < chunks.length; i++) {
+                const chunkPayload = i === 0
+                    ? Object.assign({}, payload, { content: chunks[i] })
+                    : { content: chunks[i] };
+                last = await this._send(chunkPayload);
+            }
+            return last;
+        }
+
+        return this._send(payload);
+    }
+
+    /**
+     * Sends one already-size-checked payload.
+     * @param {Object} payload
+     */
+    async _send(payload) {
         try {
+            let sent;
             if (this._interaction.replied) {
                 // Already sent a real reply — send additional messages as follow-ups
-                return await this._interaction.followUp(payload);
+                sent = await this._interaction.followUp(payload);
             } else if (this._interaction.deferred) {
                 // Deferred but not yet replied — editReply replaces the "thinking…" indicator
                 if (!this._hasEditedDeferredReply) {
                     this._hasEditedDeferredReply = true;
-                    return await this._interaction.editReply(payload);
+                    sent = await this._interaction.editReply(payload);
                 } else {
-                    return await this._interaction.followUp(payload);
+                    sent = await this._interaction.followUp(payload);
                 }
             } else {
-                return await this._interaction.reply(payload);
+                sent = await this._interaction.reply(payload);
             }
+            this._hasResponded = true;
+            return sent;
         } catch (err) {
             if (this._logger) {
                 this._logger.error(`[InteractionAdapter] _respond error: ${err.message}`);
             }
-            // Best-effort fallback
-            try {
-                return await this._interaction.followUp(payload);
-            } catch (_) { /* silently ignore */ }
+            // Never leave the interaction stuck on "thinking…": tell the user what
+            // happened with a short message instead of retrying the failed payload.
+            return this._sendErrorNotice(err);
+        }
+    }
+
+    /**
+     * Best-effort acknowledgement when a response could not be delivered.
+     * @param {Error} err
+     */
+    async _sendErrorNotice(err) {
+        const detail = (err && err.message ? err.message : String(err)).slice(0, 300);
+        const payload = {
+            content: `⚠️ Sorry, I couldn't deliver that response.\n\`${detail}\``,
+        };
+        try {
+            let sent;
+            if (this._interaction.replied) {
+                sent = await this._interaction.followUp(payload);
+            } else if (this._interaction.deferred) {
+                this._hasEditedDeferredReply = true;
+                sent = await this._interaction.editReply(payload);
+            } else {
+                sent = await this._interaction.reply(payload);
+            }
+            this._hasResponded = true;
+            return sent;
+        } catch (noticeErr) {
+            if (this._logger) {
+                this._logger.error(`[InteractionAdapter] failed to send error notice: ${noticeErr.message}`);
+            }
+            return null;
         }
     }
 
@@ -115,6 +178,11 @@ class InteractionAdapter {
      */
     async delete() {
         // No-op: slash command interactions are not deletable the same way.
+    }
+
+    /** True once at least one response has been delivered to Discord. */
+    get hasResponded() {
+        return this._hasResponded;
     }
 
     /**

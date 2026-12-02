@@ -709,6 +709,13 @@ class ModuleHandler {
             } catch (_) { /* ignore reply failure */ }
         }
 
+        // Commands that return without sending anything leave the interaction on
+        // "thinking…" until Discord expires it. Surface that in the logs so the
+        // offending command can be fixed instead of silently hanging.
+        if (!adapter.hasResponded && !interaction.replied) {
+            this.logger.warn('[SlashCommands] /' + slashName + ' completed without responding to the interaction');
+        }
+
         if (current_command.has_state) {
             this.state_manager.save_state(extra.state);
         }
