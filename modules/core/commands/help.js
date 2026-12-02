@@ -1,185 +1,88 @@
+const { formatModule, buildOverviewEmbed } = require('../../../core/js/help_format.js');
+
+function resolveModule(mod_handler, query) {
+    const wanted = String(query || '').trim().toLowerCase();
+    if (!wanted) {
+        return null;
+    }
+    for (const [name, module] of mod_handler.modules) {
+        const displayName = (module.config.display_name || '').toLowerCase();
+        if (name.toLowerCase() === wanted || displayName === wanted) {
+            return { name: name, module: module };
+        }
+    }
+    return null;
+}
+
+async function isEnabled(api, mod_handler, name, guildId, logger) {
+    try {
+        const respModule = await api.get('module', { name: name });
+        if (!respModule.modules || respModule.modules.length <= 0) {
+            return false;
+        }
+        const params = { module_id: parseInt(respModule.modules[0].module_id) };
+        if (guildId) {
+            params.server_id = guildId;
+        }
+        const respEnabled = await api.get('enabled_module', params);
+        return !!respEnabled.enabled_modules && respEnabled.enabled_modules.length > 0;
+    } catch (err) {
+        if (logger) {
+            logger.error(`[help] Failed to check module ${name}: ${err.message}`);
+        }
+        return false;
+    }
+}
+
 module.exports = {
     name: 'help',
-    description: 'Provides a list of commands, optionally just the ones from a specific module',
+    description: 'Shows the command modules, or the commands in one module',
     syntax: 'help [module_name]',
     num_args: 0,
     args_to_lower: false,
     needs_api: true,
     has_state: false,
     options: [
-        { name: 'module_name', description: 'Filter to a specific module', type: 'STRING', required: false },
+        { name: 'module_name', description: 'Module to show commands for', type: 'STRING', required: false },
     ],
     async execute(message, args, extra) {
-        var api = extra.api;
-        var mod_handler = extra.module_handler;
+        const api = extra.api;
+        const mod_handler = extra.module_handler;
+        const guildId = message.guild ? message.guild.id : null;
 
-        // Discord rejects content over 2000 chars, so keep every message well under
-        // that (including the surrounding code fences) no matter how long the
-        // individual syntax/description strings are.
-        var MAX_CHUNK_LENGTH = 1900;
-        var output = '```';
-
-        var flush = async () => {
-            if (output.length <= 3) {
-                return;
-            }
-            output += '```';
-            await message.channel.send({ content: output });
-            output = '```';
-        };
-
-        var appendLine = async (line) => {
-            if (output.length + line.length + 4 > MAX_CHUNK_LENGTH) {
-                await flush();
-            }
-            output += line + '\n';
-        };
-
-        if(args.length > 1 && args[1]) {
-            var module_name = args[1];
-
-            var respGetModule = await api.get('module', {
-                name: module_name
-            });
-
-            if(respGetModule.modules.length <= 0) {
-                message.channel.send({ content: "Sorry, that module doesn't exist in the server-specific registries!"});
+        // ── One module: its commands, and nothing else ──────────────────────
+        if (args.length > 1 && args[1]) {
+            const match = resolveModule(mod_handler, args[1]);
+            if (!match) {
+                await message.channel.send({
+                    content: `Sorry, I couldn't find a module called \`${args[1]}\`. Run \`/help\` to see the module list.`,
+                });
                 return;
             }
 
-            var respModEnabled = await api.get('enabled_module', {
-                module_id: parseInt(respGetModule.modules[0].module_id),
-                server_id: message.guild.id
-            });
-
-            if(mod_handler.modules.has(module_name) && respModEnabled.enabled_modules.length > 0) {
-                var selected_module = mod_handler.modules.get(module_name);
-
-                var longest_syntax = "";
-                var longest_module_name = module_name;
-                for(var current_command_name of Array.from(selected_module.commands.keys())) {
-                    var current_command = selected_module.commands.get(current_command_name);
-                    if(current_command.syntax.length > longest_syntax.length) {
-                        longest_syntax = current_command.syntax;
-                    }
-                }
-
-                var desc_space = Math.max(0, 134 - longest_syntax.length - longest_module_name.length);
-
-                for(var current_command_name of Array.from(selected_module.commands.keys())) {
-                    var current_command = selected_module.commands.get(current_command_name);
-
-                    var line = current_command.syntax;
-                    if(current_command.syntax.length < longest_syntax.length) {
-                        for(var i=current_command.syntax.length; i < longest_syntax.length; i++) {
-                            line += " ";
-                        }
-                    }
-
-                    line += " | " + selected_module.config.display_name;
-                    if(selected_module.config.display_name.length < longest_module_name.length) {
-                        for(var i=selected_module.config.display_name.length; i < longest_module_name.length; i++) {
-                            line += " ";
-                        }
-                    }
-
-                    line += " | ";
-                    if(current_command.description.length > desc_space) {
-                        line += current_command.description.substring(0, Math.max(0, desc_space - 3)) + "...";
-                    } else {
-                        line += current_command.description;
-                    }
-
-                    await appendLine(line);
-                }
-
-                await flush();
-            } else {
-                message.channel.send({ content: "Sorry, I couldn't find that module!"});
-            }
-        } else {
-            var longest_syntax = "";
-            var longest_module_name = "";
-            for(var current_module_name of Array.from(mod_handler.modules.keys())) {
-                var current_module = mod_handler.modules.get(current_module_name);
-
-                var respModule = await api.get('module', {
-                    name: current_module_name
+            if (!(await isEnabled(api, mod_handler, match.name, guildId, this.logger))) {
+                await message.channel.send({
+                    content: `**${match.module.config.display_name || match.name}** is disabled on this server.`,
                 });
-
-                if(respModule.modules.length <= 0) {
-                    message.channel.send({ content: "Oops, something went wrong!"});
-                    return;
-                }
-
-                var respModEnabled = await api.get('enabled_module', {
-                    module_id: parseInt(respModule.modules[0].module_id)
-                });
-
-                if(respModEnabled.enabled_modules.length > 0) {
-                    if(current_module.config.display_name.length > longest_module_name.length) {
-                        longest_module_name = current_module.config.display_name;
-                    }
-
-                    for(var current_command_name of Array.from(current_module.commands.keys())) {
-                        var current_command = current_module.commands.get(current_command_name);
-                        this.logger.info({ command: current_command.name });
-                        if(current_command.syntax.length > longest_syntax.length) {
-                            longest_syntax = current_command.syntax;
-                        }
-                    }
-                }
+                return;
             }
 
-            var desc_space = Math.max(0, 134 - longest_syntax.length - longest_module_name.length);
-
-            for(var current_module_name of Array.from(mod_handler.modules.keys())) {
-                var current_module = mod_handler.modules.get(current_module_name);
-
-                var respModule = await api.get('module', {
-                    name: current_module_name
-                });
-
-                if(respModule.modules.length <= 0) {
-                    message.channel.send({ content: "Oops, something went wrong!"});
-                    return;
-                }
-
-                var respModEnabled = await api.get('enabled_module', {
-                    module_id: parseInt(respModule.modules[0].module_id)
-                });
-
-                if(respModEnabled.enabled_modules.length > 0) {
-                    for(var current_command_name of Array.from(current_module.commands.keys())) {
-                        var current_command = current_module.commands.get(current_command_name);
-
-                        var line = current_command.syntax;
-                        if(current_command.syntax.length < longest_syntax.length) {
-                            for(var i=current_command.syntax.length; i < longest_syntax.length; i++) {
-                                line += " ";
-                            }
-                        }
-
-                        line += " | " + current_module.config.display_name;
-                        if(current_module.config.display_name.length < longest_module_name.length) {
-                            for(var i=current_module.config.display_name.length; i < longest_module_name.length; i++) {
-                                line += " ";
-                            }
-                        }
-
-                        line += " | ";
-                        if(current_command.description.length > desc_space) {
-                            line += current_command.description.substring(0, Math.max(0, desc_space - 3)) + "...";
-                        } else {
-                            line += current_command.description;
-                        }
-
-                        await appendLine(line);
-                    }
-                }
-            }
-
-            await flush();
+            await message.channel.send({ content: formatModule(match.module) });
+            return;
         }
+
+        // ── No arguments: one compact overview of the modules ──────────────
+        const enabledModules = [];
+        for (const [name, module] of mod_handler.modules) {
+            if (await isEnabled(api, mod_handler, name, guildId, this.logger)) {
+                enabledModules.push({
+                    name: name,
+                    displayName: module.config.display_name || name,
+                    commandCount: module.commands.size,
+                });
+            }
+        }
+
+        await message.channel.send({ embeds: [buildOverviewEmbed(enabledModules)] });
     }
 };
