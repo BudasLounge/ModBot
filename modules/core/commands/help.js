@@ -1,4 +1,4 @@
-const { formatModule, buildOverviewEmbed } = require('../../../core/js/help_format.js');
+const { buildModuleEmbed, buildOverviewEmbed } = require('../../../core/js/help_format.js');
 
 function resolveModule(mod_handler, query) {
     const wanted = String(query || '').trim().toLowerCase();
@@ -43,8 +43,30 @@ module.exports = {
     needs_api: true,
     has_state: false,
     options: [
-        { name: 'module_name', description: 'Module to show commands for', type: 'STRING', required: false },
+        { name: 'module_name', description: 'Module to show commands for', type: 'STRING', required: false, autocomplete: true },
     ],
+    async autocomplete(interaction, extra) {
+        const focused = interaction.options.getFocused(true);
+        const query = String(focused.value || '').toLowerCase();
+        const modules = extra && extra.module_handler ? extra.module_handler.modules : new Map();
+
+        const choices = [];
+        for (const [name, module] of modules) {
+            const displayName = module.config.display_name || name;
+            if (query && !`${name} ${displayName}`.toLowerCase().includes(query)) {
+                continue;
+            }
+            choices.push({
+                name: `${displayName} — ${module.commands.size} commands`.slice(0, 100),
+                value: name.slice(0, 100),
+            });
+        }
+
+        choices.sort((a, b) => a.name.localeCompare(b.name));
+        try {
+            await interaction.respond(choices.slice(0, 25));
+        } catch (_) { /* interaction expired */ }
+    },
     async execute(message, args, extra) {
         const api = extra.api;
         const mod_handler = extra.module_handler;
@@ -67,7 +89,7 @@ module.exports = {
                 return;
             }
 
-            await message.channel.send({ content: formatModule(match.module) });
+            await message.channel.send({ embeds: [buildModuleEmbed(match.module)] });
             return;
         }
 

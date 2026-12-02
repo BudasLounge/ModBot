@@ -745,7 +745,7 @@ class ModuleHandler {
         }
 
         try {
-            await current_command.autocomplete(interaction);
+            await current_command.autocomplete(interaction, { module_handler: this });
         } catch (err) {
             this.logger.error('[SlashCommands] Autocomplete error for /' + slashName + ': ' + err.message);
             try { await interaction.respond([]); } catch (_) { }
