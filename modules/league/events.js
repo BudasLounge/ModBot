@@ -1575,6 +1575,48 @@ function fixChampName(name) {
    Infographic Logic (Clean Badges + Detailed Footer)
 ===================================================== */
 
+// LCU end-of-game payloads ship a partial UPPERCASE stat block alongside the
+// full Match-V5 camelCase shape. Some award stats only exist in camelCase
+// (e.g. TOTAL_TIME_SPENT_DEAD), which used to read as 0 and produce a
+// fabricated award for whichever player happened to be listed first.
+const STAT_CAMEL_FALLBACK = {
+  TOTAL_HEAL_ON_TEAMMATES: 'totalHealsOnTeammates',
+  TOTAL_DAMAGE_SHIELDED_ON_TEAMMATES: 'totalDamageShieldedOnTeammates',
+  LARGEST_KILLING_SPREE: 'largestKillingSpree',
+  TOTAL_DAMAGE_TAKEN: 'totalDamageTaken',
+  TOTAL_DAMAGE_SELF_MITIGATED: 'damageSelfMitigated',
+  TOTAL_DAMAGE_DEALT_TO_CHAMPIONS: 'totalDamageDealtToChampions',
+  TOTAL_DAMAGE_DEALT_TO_TURRETS: 'damageDealtToTurrets',
+  TIME_CCING_OTHERS: 'timeCCingOthers',
+  TOTAL_TIME_SPENT_DEAD: 'totalTimeSpentDead',
+  VISION_SCORE: 'visionScore',
+};
+
+function getAwardStat(player, key) {
+  const stats = player && player.stats ? player.stats : {};
+  const camelKey = STAT_CAMEL_FALLBACK[key];
+  const raw = stats[key] !== undefined && stats[key] !== null
+    ? stats[key]
+    : (camelKey ? stats[camelKey] : undefined);
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function computeAwardMaxima(allPlayers) {
+  const players = Array.isArray(allPlayers) ? allPlayers : [];
+  const stat = (p, key) => getAwardStat(p, key);
+  return {
+    protector: Math.max(0, ...players.map(p => stat(p, 'TOTAL_HEAL_ON_TEAMMATES') + stat(p, 'TOTAL_DAMAGE_SHIELDED_ON_TEAMMATES'))),
+    spree: Math.max(0, ...players.map(p => stat(p, 'LARGEST_KILLING_SPREE'))),
+    damage: Math.max(0, ...players.map(p => stat(p, 'TOTAL_DAMAGE_DEALT_TO_CHAMPIONS'))),
+    tank: Math.max(0, ...players.map(p => stat(p, 'TOTAL_DAMAGE_TAKEN') + stat(p, 'TOTAL_DAMAGE_SELF_MITIGATED'))),
+    vision: Math.max(0, ...players.map(p => stat(p, 'VISION_SCORE'))),
+    turret: Math.max(0, ...players.map(p => stat(p, 'TOTAL_DAMAGE_DEALT_TO_TURRETS'))),
+    cc: Math.max(0, ...players.map(p => stat(p, 'TIME_CCING_OTHERS'))),
+    dead: Math.max(0, ...players.map(p => stat(p, 'TOTAL_TIME_SPENT_DEAD')))
+  };
+}
+
 async function prepareScoreboardData(payload, uploaderInfos = [], rankedLpEntries = []) {
   const teams = Array.isArray(payload.teams) ? payload.teams : [];
   const isMayhem = isAramMayhem(payload);
@@ -1624,18 +1666,9 @@ async function prepareScoreboardData(payload, uploaderInfos = [], rankedLpEntrie
   const runeMap = { 8000:'7201_Precision', 8100:'7200_Domination', 8200:'7202_Sorcery', 8300:'7203_Whimsy', 8400:'7204_Resolve', 40500:'7201_Precision', 41300:'7200_Domination' };
 
   const allPlayers = teams.flatMap((t) => t.players || []);
-  const getStat = (p, key) => (p.stats && p.stats[key]) ? p.stats[key] : 0;
-  
-  const maxVals = {
-    protector: Math.max(...allPlayers.map(p => getStat(p, 'TOTAL_HEAL_ON_TEAMMATES') + getStat(p, 'TOTAL_DAMAGE_SHIELDED_ON_TEAMMATES'))),
-    spree: Math.max(...allPlayers.map(p => getStat(p, 'LARGEST_KILLING_SPREE'))),
-    damage: Math.max(...allPlayers.map(p => getStat(p, 'TOTAL_DAMAGE_DEALT_TO_CHAMPIONS'))),
-    tank: Math.max(...allPlayers.map(p => getStat(p, 'TOTAL_DAMAGE_TAKEN') + getStat(p, 'TOTAL_DAMAGE_SELF_MITIGATED'))),
-    vision: Math.max(...allPlayers.map(p => getStat(p, 'VISION_SCORE'))),
-    turret: Math.max(...allPlayers.map(p => getStat(p, 'TOTAL_DAMAGE_DEALT_TO_TURRETS'))),
-    cc: Math.max(...allPlayers.map(p => getStat(p, 'TIME_CCING_OTHERS'))),
-    dead: Math.max(...allPlayers.map(p => getStat(p, 'TOTAL_TIME_SPENT_DEAD')))
-  };
+  const getStat = (p, key) => getAwardStat(p, key);
+
+  const maxVals = computeAwardMaxima(allPlayers);
 
   const uploaderNameSet = new Set(
     uploaderInfos
@@ -1815,50 +1848,58 @@ async function prepareScoreboardData(payload, uploaderInfos = [], rankedLpEntrie
     return winner ? (winner.summonerName || winner.riotIdGameName || 'Unknown') : 'Unknown';
   };
 
+  // Awards with no underlying data (max === 0) are dropped instead of being
+  // attributed to the first player in the list.
   const badgeWinners = [
     {
       icon: ICONS.HEART,
       title: 'The Protector',
       desc: 'Most Heals & Shields',
       winnerName: findWinnerName(p => getStat(p, 'TOTAL_HEAL_ON_TEAMMATES') + getStat(p, 'TOTAL_DAMAGE_SHIELDED_ON_TEAMMATES')),
-      value: formatK(maxVals.protector)
+      value: formatK(maxVals.protector),
+      max: maxVals.protector
     },
     {
       icon: ICONS.FIRE,
       title: 'Unstoppable',
       desc: 'Largest Kill Spree',
       winnerName: findWinnerName(p => getStat(p, 'LARGEST_KILLING_SPREE')),
-      value: maxVals.spree + ' kill spree'
+      value: maxVals.spree + ' kill spree',
+      max: maxVals.spree
     },
     {
       icon: ICONS.SHIELD,
       title: 'Most Tanked',
       desc: 'Dmg Taken + Mitigated',
       winnerName: findWinnerName(p => getStat(p, 'TOTAL_DAMAGE_TAKEN') + getStat(p, 'TOTAL_DAMAGE_SELF_MITIGATED')),
-      value: formatK(maxVals.tank)
+      value: formatK(maxVals.tank),
+      max: maxVals.tank
     },
     {
       icon: ICONS.TOWER,
       title: 'Objective Boss',
       desc: 'Most Tower Dmg',
       winnerName: findWinnerName(p => getStat(p, 'TOTAL_DAMAGE_DEALT_TO_TURRETS')),
-      value: formatK(maxVals.turret)
+      value: formatK(maxVals.turret),
+      max: maxVals.turret
     },
     {
       icon: ICONS.CC,
       title: 'CC King',
       desc: 'Crowd Control Time',
       winnerName: findWinnerName(p => getStat(p, 'TIME_CCING_OTHERS')),
-      value: maxVals.cc + 's'
+      value: maxVals.cc + 's',
+      max: maxVals.cc
     },
     {
       icon: ICONS.SKULL,
       title: 'Grey Screen',
       desc: 'Time Spent Dead',
       winnerName: findWinnerName(p => getStat(p, 'TOTAL_TIME_SPENT_DEAD')),
-      value: maxVals.dead + 's'
+      value: maxVals.dead + 's',
+      max: maxVals.dead
     }
-  ];
+  ].filter((award) => award.max > 0);
 
   const blueTeamWon = Boolean(t100.isWinningTeam);
   const redTeamWon = Boolean(t200.isWinningTeam);
@@ -4881,6 +4922,8 @@ register_handlers.prepareScoreboardData = prepareScoreboardData;
 register_handlers.extractPlayerAugments = extractPlayerAugments;
 register_handlers.stripWikiMarkup = stripWikiMarkup;
 register_handlers.generateInfographicImage = generateInfographicImage;
+register_handlers.getAwardStat = getAwardStat;
+register_handlers.computeAwardMaxima = computeAwardMaxima;
 
 module.exports = register_handlers;
 module.exports.getLobbyMaxSlots = getLobbyMaxSlots;
