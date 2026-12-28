@@ -21,7 +21,7 @@
   },
   "homepage": "https://github.com/BudasLounge/ModBot#readme",
   "dependencies": {
-    "@toon-format/toon": "^2.1.0",
+    "@toon-format/toon": "^2.3.1",
     "axios": "^1.16.1",
     "discord.js": "^14.29.0",
     "dotenv": "^17.3.1",
@@ -29,7 +29,7 @@
     "minecraft-ping-js": "^1.0.2",
     "moment": "^2.29.4",
     "node-fetch": "^2.6.7",
-    "node-html-to-image": "^5.0.0",
+    "node-html-to-image": "^6.2.0",
     "node-schedule": "^2.1.1",
     "random-words": "^2.0.1",
     "rcon": "^1.1.0",
@@ -38,9 +38,10 @@
   },
   "overrides": {
     "undici": "^6.29.1",
-    "handlebars": "^4.7.9"
+    "handlebars": ">4.7.9 <5",
+    "puppeteer": "^26.3.0"
   },
   "allowScripts": {
-    "puppeteer@23.2.2": true
+    "puppeteer@26.3.0": true
   }
 }
