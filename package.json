@@ -1,0 +1,43 @@
+{
+  "name": "modbot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The modular, modifiable moderator for all your discord needs!",
+  "main": "modbot.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node modbot.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BudasLounge/ModBot.git"
+  },
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/BudasLounge/ModBot/issues"
+  },
+  "homepage": "https://github.com/BudasLounge/ModBot#readme",
+  "dependencies": {
+    "@toon-format/toon": "^2.1.0",
+    "axios": "^1.16.1",
+    "discord.js": "^14.28.0",
+    "dotenv": "^17.3.1",
+    "mc-server-status": "^2.0.2",
+    "minecraft-ping-js": "^1.0.2",
+    "moment": "^2.29.4",
+    "node-fetch": "^2.6.7",
+    "node-html-to-image": "^5.0.0",
+    "node-schedule": "^2.1.1",
+    "random-words": "^2.0.1",
+    "rcon": "^1.1.0",
+    "shelljs": "^0.8.5",
+    "winston": "^3.11.0"
+  },
+  "overrides": {
+    "undici": "^6.29.1",
+    "handlebars": "^4.7.9"
+  }
+}
