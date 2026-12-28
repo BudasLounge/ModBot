@@ -39,5 +39,8 @@
   "overrides": {
     "undici": "^6.29.1",
     "handlebars": "^4.7.9"
+  },
+  "allowScripts": {
+    "puppeteer@23.2.2": true
   }
 }
