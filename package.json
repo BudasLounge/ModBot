@@ -29,7 +29,7 @@
     "minecraft-ping-js": "^1.0.2",
     "moment": "^2.29.4",
     "node-fetch": "^2.6.7",
-    "node-html-to-image": "^5.0.0",
+    "node-html-to-image": "^6.2.0",
     "node-schedule": "^2.1.1",
     "random-words": "^2.0.1",
     "rcon": "^1.1.0",
