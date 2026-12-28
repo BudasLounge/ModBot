@@ -1,5 +1,14 @@
 # discord.js 14.28.0 upgrade — research & plan
 
+> **Finished; kept as a record.** This describes the bot in November 2026. Since 2026-12-27:
+>
+> - discord.js is 14.29.0, and the live bot runs on Node 24.
+> - `package.json` and `package-lock.json` are tracked in git, and unused packages such as `discord-api-types` are gone.
+> - The extra package folder above the repo (sections 4.5 and 6) has been deleted. `speak.js`, which relied on it, is disabled.
+> - The unexplained restart in section 9 was almost certainly the deploy webhook: every push to `master` pulls and restarts the bot.
+>
+> See the [README](../README.md) for how packages and deploys work now. Don't follow the install steps below.
+
 **Scope:** the three version notices (`discord.js` 14.28.0, `@discordjs/builders` 1.15.0, `@discordjs/core` 2.7.0) against the **live** dependency tree on `bots@192.168.1.9:~/ModBot`, and against the code in this repo.
 **Method:** read-only. Server `package.json` + installed versions + `npm outdated` + `npm audit`; release notes from the upstream GitHub API; a *scratch* install of `discord.js@14.28.0` in `~/djs-check` to confirm the real API surface; `grep` of all 106 JS files for the APIs the release notes touch.
 **Nothing was changed** on the server or in this repo. `~/djs-check` is a disposable scratch dir.

@@ -1,5 +1,12 @@
 # Minecraft module — code & function review
 
+> **Spot-checked against the code on 2026-12-27.** The main findings are still open, including `/status` relying on `backend_ip`, which the add-server commands don't save, `/rcon` lowercasing its input, and `/tps` doing nothing. What has changed:
+>
+> - `servermanager.js` was rewritten in November 2026, so its section no longer applies.
+> - `package.json` is tracked in git and `rcon` is a declared package, so item 4 in section 4 is fixed apart from the missing tests.
+>
+> Line numbers may have moved.
+
 **Scope:** all 17 files in `modules/minecraft/` (`bot_module.json`, `events.js`, 15 commands).
 **Method:** full read of the module plus the core dispatch path it depends on (`core/js/module_handler.js`, `core/js/interaction_adapter.js`, `core/js/APIClient.js`), git history of the two failing commands, and an offline harness that loads the real command files with a mocked `minecraft-ping-js` / `axios` / API.
 
